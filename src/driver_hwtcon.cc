@@ -99,7 +99,10 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
         const uint32_t mk = last ? M : (*env->ephemeral_marker + (uint32_t)k);
         nds_wr32(v, OFF_MARKER, mk);
 
-        if (env->real_ioctl(fd, plat->send, v) < 0) continue;
+        if (env->real_ioctl(fd, plat->send, v) < 0) {
+            nds_log_strip_failure(plat->name, k + 1, N, mk, nds_rd32(v, OFF_WAVEFORM));
+            continue;
+        }
         if (mk == M) m_ok = true;
 
         if (env->wait_complete) {                    // settle fully between strips: slower, more discrete

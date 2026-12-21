@@ -5,6 +5,7 @@ extern "C" {
 #endif
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdarg.h>
@@ -111,6 +112,13 @@ __attribute__((unused)) static inline void nds_log_file_line(const char *file, i
 
 // Always written (problems, safety, startup block). A healthy boot writes only the startup block.
 #define NDS_LOG(fmt, ...) nds_log_file_line(__FILE__, __LINE__, fmt, ##__VA_ARGS__)
+
+static inline void nds_log_strip_failure(const char *driver, int strip, int total, uint32_t marker, uint32_t wf) {
+    const int error = errno;
+    NDS_LOG("SEND [%s] strip %d/%d failed marker=%u wf=%u errno=%d (%s)",
+            driver, strip, total, marker, wf, error, strerror(error));
+    errno = error;
+}
 
 // Verbose tracing — written only when nds_verbose_enabled (observe mode / nds_log:1 / config
 // problem). The hot-path sweep/ioctl traces gate on nds_verbose_enabled directly (they also

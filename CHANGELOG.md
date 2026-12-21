@@ -15,6 +15,7 @@ Many more Kobos can run the animation. Nothing about the animation itself change
 
 ### Changed
 
+- On MediaTek and i.MX devices, the log now records failed strip submissions even when verbose logging is off.
 - **The number of bands now follows the physical size of the screen rather than its pixel count.** Two screens with the same number of pixels can be very different sizes, and the old rule couldn't tell them apart. The number of bands is still capped at 12, which is where the old rule topped out, so no device gets more bands than was previously possible. Almost every device keeps exactly the number of bands it had; the one exception is the **Aura H2O Edition 2 v2**, which goes from 10 to 12 because its screen is physically wider than its pixel count suggests.
 - The Reading settings entry now reflects what the mod actually drives on your device rather than which model it is, so a newly supported device no longer reports itself as unsupported.
 

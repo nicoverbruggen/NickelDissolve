@@ -58,9 +58,9 @@ ABOUT.md (https://github.com/nicoverbruggen/NickelDissolve) and are not meant fo
 
 ## Log
 
-The mod writes to `nickel-dissolve.log` in this folder. On a working device running the
-animation it stays quiet, just a short startup block naming the mod version, your firmware
-version, and the resolved settings. For troubleshooting, set `nds_log:1` (or `nds_mode:observe`
+The mod writes to `nickel-dissolve.log` in this folder. At startup it records the mod version,
+firmware version and resolved settings. On MediaTek and i.MX devices, it also records failed
+strip submissions. For troubleshooting, set `nds_log:1` (or `nds_mode:observe`
 to log without animating) and reboot; the file is capped in size and rotates to
 `nickel-dissolve.log.old`.
 

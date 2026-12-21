@@ -34,7 +34,7 @@ The mod logs to `KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log` (and to 
 
 Logging is tied to the **mode** so a working device stays quiet:
 
-- `nds_mode:sweep` (default) with a clean config: only the startup block.
+- In `nds_mode:sweep` (default), a successful sweep stays quiet. If a strip submission fails on HWTCON or MXCFB, the log records the driver, strip number in submission order, marker, waveform ID and `errno`.
 - `nds_log:1`: verbose page-turn / sweep traces (`SWEEP`/`SKIP`/`turn`, and the ioctl stream).
 - `nds_mode:observe`: passthrough (no animation) plus the full ioctl stream; use this to study a new device's e-ink traffic.
 - A malformed config turns verbose logging on for that boot automatically, so mistakes self-diagnose.
