@@ -7,6 +7,7 @@
 #include "config.h"
 #include "driver_hwtcon.h"
 #include "util.h"
+#include "hwtcon_blit.h"
 
 // The flags at byte 28 include CFA_SKIP (0x8000) and a separate CFA mode field (0x7f00).
 // The mod waits for submission by default, with no extra delay between strips.
@@ -55,7 +56,7 @@ int nds_hwtcon_trace_wait(int (*real_ioctl)(int, unsigned long, void *), int fd,
 
 // Divide the original rectangle into partial updates.
 void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *orig,
-                      const struct nds_sweep_env *env) {
+                      const struct nds_sweep_env *env, uintptr_t caller) {
     if (!plat || !orig || !env || !env->real_ioctl) return;
 
     const uint32_t M  = nds_rd32(orig, OFF_MARKER);
@@ -118,7 +119,10 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
         const unsigned long wait = env->wait_complete ? plat->wait_cmpl : plat->wait_sub;
         uint32_t md[2] = { mk, 0 };   // submission reads only the marker
         static int traced = 0;
-        if (last && nds_verbose_enabled && traced < 40)
+        if (last && !env->wait_complete && nds_blit_defer(caller, fd, mk, wait)) {
+            if (nds_verbose_enabled && traced < 40)
+                NDS_LOG("final-strip #%d deferred WAIT_SUBMISSION marker=%u", ++traced, mk);
+        } else if (last && nds_verbose_enabled && traced < 40)
             nds_hwtcon_trace_wait(env->real_ioctl, fd, wait, md, "final-strip", ++traced);
         else
             env->real_ioctl(fd, wait, md);

@@ -83,6 +83,10 @@ On the original Elipsa and Sage, Allwinner packs the waveform and flags into one
 
 HWTCON and MXCFB let the caller choose a marker. Earlier strips get temporary markers from a counter starting at `0xF0000000`. The last strip in submission order carries Nickel's original marker. This preserves the ID for any later wait by Nickel. It does not make that marker cover every earlier strip. The mod does not reserve a marker range with the driver.
 
+On the verified MediaTek path in `libkobo.so`, Nickel waits for submission after it sends a single tracked rectangle. The mod leaves the last strip's submission wait to Nickel in this case. Waiting twice can block Nickel until the driver finishes the update. If Nickel does not make a successful submission wait on the same file descriptor and marker, the mod waits before returning from `doBlit`. This check runs even when logging is off.
+
+The mod checks the loaded code and the send site. It keeps its own wait for unknown implementations, override or nested calls, batches with multiple rectangles, untracked rectangles and marker zero. Earlier strips and explicit completion waits are unchanged.
+
 The mod makes a working copy of the update description. It does not make a private copy of the framebuffer. The underlying driver can combine requests, read pixels later or retry regions after a collision. A short send or wait does not tell you when the framebuffer was last read or when the panel settled.
 
 - HWTCON can signal submission before it selects a waveform slot, waits for power and triggers the controller. A missing marker or a timed-out wait can return zero. The Libra Colour source uses a 20-second marker timeout despite the five-second comment in the ioctl header. This limit applies to one wait. It tells us little about the duration of a typical strip.
@@ -194,7 +198,7 @@ The following addresses are hexadecimal virtual addresses in the named 4.x binar
 |---|---|
 | 4.46.23852 `libnickel.so.1.0.0` | Hybrid text and image regions at `0xf9fc78–0xfa01ac`, refresh decisions at `0xfa05b8–0xfa07d2`. |
 | 4.46.23852 `platforms/libkobo.so` | `KoboScreenMTK::handleAutoWfm` at `0x262f0–0x265a4`. The dark branch stores 9 at `0x26322–0x26324`. The grey check at `0x2658a` selects 4 or 11. |
-| 4.46.23852 `platforms/libkobo.so` | The tracked MediaTek path can wait for the preceding marker's completion at `0x27300–0x27320` before sending at `0x26f18`. Later waits at `0x27ed6–0x27f02` use submission. The override path at `0x26d74–0x26dae` can ask about a projected marker before sending the batch. |
+| 4.46.23852 `platforms/libkobo.so` | The tracked MediaTek path can wait for the preceding marker's completion at `0x27300–0x27320` before sending at `0x26f18`. After a successful send, the test at `0x26f54` excludes rectangles with Qt flag `0x800000`. The loop at `0x27ed6–0x27f02` visits tracked markers and calls `cmdIoctl` for submission at `0x2803e`. The override path at `0x26d74–0x26dae` can ask about a projected marker before sending the batch. |
 | 4.38.23852 `platforms/libkobo.so` | MediaTek completion waits at `0x210a4–0x210c6` and `0x220c4–0x220ec`. NXP sends at `0x16980` and `0x17c98`, waveform choices at `0x17f98–0x17ff2`. Allwinner mode packing at `0x1beb8–0x1bf96`, `Disp::flush` at `0x1ab1c–0x1abae`, frame wait at `0x1a574`. |
 
 ### Checking the Libra Colour waveform IDs

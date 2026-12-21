@@ -59,7 +59,9 @@ Read `KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log` over USB. On a read
 
 Look for `turn:`, `SWEEP`, `no-anim`, `SETTLE`, `COLD-SKIP` or `sunxi sweep` as applicable. The driver sends the bands directly, so the intercepted ioctl trace does not show every band. In MediaTek and i.MX `SWEEP` lines, `wf` identifies the incoming waveform and `band_wf` the requested override. A zero override reuses the incoming waveform. On MediaTek, 6 is `A2`, 8 is `GCK16` and 9 is `GLKW16`. On i.MX those numbers have different meanings.
 
-On MediaTek, match a `final-strip` line to Nickel's `ioctl` wait by marker. Verbose mode traces up to 40 final strip waits and includes Nickel's waits in the first 160 logged display ioctls with magic `F`. The entries show submission or completion, the return code (`rc`) and `errno` on failure. `elapsed_us` measures time inside the wait ioctl in microseconds (-1 if unavailable). It does not measure when the panel visibly settles.
+On MediaTek, match a `final-strip` line to Nickel's `ioctl` wait by marker. A `deferred` line means the mod left submission to Nickel. Check for one successful `ioctl` submission wait for that marker. A `fallback` line means the matching wait was missing or failed. Check both directions and confirm that the next turn still passes through Nickel's completion wait when requested. With `nds_debug_wait:complete`, expect the mod's own completion wait even on the tracked path.
+
+Verbose mode traces up to 40 final strip decisions and includes Nickel's waits in the first 160 logged display ioctls with magic `F`. Timed entries show submission or completion, the return code (`rc`) and `errno` on failure. `elapsed_us` measures time inside the wait ioctl in microseconds (-1 if unavailable). It does not measure when the panel visibly settles. The sweep time excludes any wait that Nickel issues after the mod returns from the send.
 
 The file logger checks the size at its first write. If the file already exceeds 256 KiB, it tries to rename it to `nickel-dissolve.log.old`. The active log can grow beyond that threshold.
 

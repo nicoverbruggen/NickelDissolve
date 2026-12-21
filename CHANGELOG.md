@@ -21,6 +21,7 @@ All notable, user-visible changes to NickelDissolve. Release notes are generated
 
 ### Fixed
 
+- On MediaTek readers, the mod avoids waiting twice for the last band when it can verify that Kobo will wait for the same update. The second wait could delay the next page turn.
 - The Reading settings switch now keeps your existing configuration if the mod cannot read or save the whole file. The switch still works for the current session.
 - On the original Elipsa and Sage, scheduled cleaning refreshes now pass through unchanged. Only recognised light and dark reading updates can animate.
 - On the Elipsa and Sage, animation no longer requires verbose logging. The mod now changes a copy of the display request for each band.

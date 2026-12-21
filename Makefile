@@ -1,7 +1,7 @@
 include NickelHook/NickelHook.mk
 
 override LIBRARY  := src/libnickeldissolve.so
-override SOURCES  += src/config.c src/nickeldissolve.cc src/driver_hwtcon.cc src/driver_mxcfb.cc src/driver_sunxi.cc src/gesture.cc src/settingsui.cc
+override SOURCES  += src/config.c src/nickeldissolve.cc src/driver_hwtcon.cc src/hwtcon_blit.cc src/driver_mxcfb.cc src/driver_sunxi.cc src/gesture.cc src/settingsui.cc
 override MOCS     += src/ndsbridge.h
 
 # QtCore/QtGui: the app-wide gesture event filter and reader-state tracking (plain QObject).

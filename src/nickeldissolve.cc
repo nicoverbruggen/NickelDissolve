@@ -25,6 +25,7 @@
 #include "config.h"
 #include "driver_common.h"
 #include "driver_hwtcon.h"
+#include "hwtcon_blit.h"
 #include "driver_mxcfb.h"
 #include "driver_sunxi.h"
 #include "gesture.h"
@@ -319,8 +320,7 @@ static void nds_log_new_request(unsigned long request) {
 }
 
 // ---- ioctl hook -------------------------------------------------------------------------
-extern "C" __attribute__((visibility("default")))
-int _nds_ioctl(int fd, unsigned long request, void *argp) {
+static int nds_ioctl(int fd, unsigned long request, void *argp, uintptr_t caller) {
     const struct nds_platform *plat = nds_match(request);
     if (plat && argp) nds_active = plat;
 
@@ -463,7 +463,7 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
                         env.ephemeral_marker = &nds_ephemeral_marker;
 
                         const uint64_t t0 = nds_now_us();
-                        if (nds_is_hwtcon(plat)) nds_hwtcon_sweep(fd, plat, u, &env);
+                        if (nds_is_hwtcon(plat)) nds_hwtcon_sweep(fd, plat, u, &env, caller);
                         else                     nds_mxcfb_sweep(fd, plat, u, &env);
                         const uint64_t took = nds_now_us() - t0;
                         nds_last_send_us = nds_now_us();   // strips bypassed this hook; re-anchor idle
@@ -536,6 +536,15 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
     return -1;
 }
 
+extern "C" __attribute__((visibility("default")))
+int _nds_ioctl(int fd, unsigned long request, void *argp) {
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_extract_return_addr(__builtin_return_address(0)));
+    const bool pending = nds_blit_pending(fd, request, argp);
+    const int rc = nds_ioctl(fd, request, argp, caller);
+    if (pending && rc >= 0) nds_blit_waited();
+    return rc;
+}
+
 // ---- page-turn hooks: arm the sweep + record direction ----------------------------------
 // ReadingView::goToNextPage / goToPrevPage are the single sink every sequential page turn funnels
 // into: a tap goes tapGesture -> nextPage -> goToNextPage, a swipe or physical button goes
@@ -570,8 +579,10 @@ static int nds_init() {
     // Publish verbose tracing for the boot (observe mode / nds_log:1 / config problem) before the
     // hooks can fire, so a broken config's SWEEP/SKIP/turn traces are on when they're needed.
     nds_verbose_enabled = nds_verbose_compute();
+    const bool handoff = nds_sweep_mode() && !nds_wait_complete() && nds_blit_install(NDS_LIBKOBO, real_ioctl);
     // Startup block (always logged): mod version, firmware version, then the effective settings.
     NDS_LOG("startup: NickelDissolve " NH_VERSION);
+    if (nds_verbose_enabled) NDS_LOG("startup: tracked MediaTek submission handoff=%d", handoff);
 #ifdef NDS_PRERELEASE
     // Say so in the log itself: a report from this build must not be read as a report about a release.
     NDS_LOG("startup: PRERELEASE diagnostics build. Animates every recognised e-ink interface, "
