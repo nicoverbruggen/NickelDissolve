@@ -22,6 +22,7 @@ Many more Kobos can run the animation. Nothing about the animation itself change
 
 ### Fixed
 
+- On the Kobo Elipsa and Sage, page turns no longer require verbose logging to animate. The mod now copies the update once and changes only its own copy for each band.
 - With logging turned on, a device the mod doesn't drive used to record nothing beyond the startup block, which was indistinguishable from the mod not seeing anything. It now records what it saw.
 
 ## v0.7

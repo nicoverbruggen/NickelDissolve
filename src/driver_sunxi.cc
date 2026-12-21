@@ -1,8 +1,8 @@
 // AllWinner (sunxi) e-ink driver. See driver_sunxi.h for why this is a separate file.
 
 #include <cstdint>
-#include <cstring>
-#include <fcntl.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include "driver_sunxi.h"
@@ -13,17 +13,13 @@
 // 1404x1872 panel, cross-checked with the libkobo disassembly of Disp::flush, whose stores cover
 // exactly r7+0x40..0x5c:
 //
-//   ubuffer[0] -> update descriptor (rect and flags)
+//   ubuffer[0] -> QRect with inclusive left, top, right, bottom
+//   ubuffer[1]  = layer count
 //   ubuffer[2]  = flush mode (see below)
-//   ubuffer[3] -> disp_layer_config2, carrying the full panel size
+//   ubuffer[3] -> disp_layer_config2 array
 //   ubuffer[4] -> word the frame id is returned in (starts as 0xffffffff)
-//
-// The descriptor's rect is a QRect in Qt's inclusive x1,y1,x2,y2 form, so width is right-left+1.
-#define NDS_SUNXI_WORDS 8            // ubuffer length
-#define NDS_SUNXI_DESC  24           // bytes of the descriptor this file reads
-#define SX_UB_MODE      8            // byte offset of ubuffer[2] within the buffer
-
-enum { SX_LEFT = 0, SX_TOP = 4, SX_RIGHT = 8, SX_BOTTOM = 12, SX_F16 = 16, SX_F20 = 20 };
+//   ubuffer[5] -> rotation
+//   ubuffer[6]  = final argument copied by disp2, passed through unchanged
 
 // AllWinner flush modes, from the kernel's own help text. A bitmask, not an enum, with 0x400 marking
 // the regional ("RECT") variants:
@@ -38,41 +34,35 @@ enum { SX_LEFT = 0, SX_TOP = 4, SX_RIGHT = 8, SX_BOTTOM = 12, SX_F16 = 16, SX_F2
 // flash, so it is known-good on this panel rather than guessed from the bitmask.
 #define SX_MODE_BAND_DEF 0x420u
 
-// ---- address validation ------------------------------------------------------------------
-// This interface hands over pointers, and nothing guarantees how much is mapped behind one. write()
-// copies from user space, so an unmapped address comes back as -EFAULT rather than a signal: that
-// makes /dev/null a way to test an address before reading it, instead of faulting inside Nickel.
-static int nds_probe_fd = -1;
-
-void nds_sunxi_init(void) {
-    if (nds_probe_fd < 0)
-        nds_probe_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+// ---- read Nickel's arguments -------------------------------------------------------------
+// A write to /dev/null can succeed without reading a byte. Ask the kernel to copy the data
+// into our own buffers instead. Use the syscall directly to avoid requiring a newer libc.
+static bool nds_sunxi_copy(void *dst, const void *src, size_t size) {
+    if (!src) return false;
+    struct iovec local = { dst, size }, remote = { (void *)src, size };
+    const int saved_errno = errno;
+    const long n = syscall(SYS_process_vm_readv, getpid(), &local, 1UL, &remote, 1UL, 0UL);
+    errno = saved_errno;
+    return n == (long)size;
 }
 
-static bool nds_readable(const void *p, size_t n) {
-    if (nds_probe_fd < 0 || !p) return false;
-    return write(nds_probe_fd, p, n) == (ssize_t)n;
-}
+static bool nds_sunxi_read_update(const void *argp, struct nds_sunxi_update *update) {
+    if (!nds_sunxi_copy(update->args, argp, sizeof(update->args))) return false;
+    const uintptr_t addr = update->args[0];
+    if (addr < 0x10000u || (addr & 3u)) return false;
+    if (!nds_sunxi_copy(&update->rect, (const void *)addr, sizeof(update->rect))) return false;
 
-// Resolve ubuffer -> descriptor, validating both. Returns nullptr if anything is not readable.
-static uint8_t *nds_sunxi_desc(const void *argp) {
-    if (!argp || !nds_readable(argp, NDS_SUNXI_WORDS * 4)) return nullptr;
-    uint32_t w = nds_rd32((const uint8_t *)argp, 0);
-    if (w < 0x10000u || (w & 3u)) return nullptr;         // too low or misaligned to be a pointer
-    uint8_t *d = (uint8_t *)(uintptr_t)w;
-    return nds_readable(d, NDS_SUNXI_DESC) ? d : nullptr;
-}
-
-bool nds_sunxi_page_rect(const void *argp, int32_t *out_w, int32_t *out_h) {
-    const uint8_t *d = nds_sunxi_desc(argp);
-    if (!d) return false;
-    const int32_t l = (int32_t)nds_rd32(d, SX_LEFT),  t = (int32_t)nds_rd32(d, SX_TOP);
-    const int32_t r = (int32_t)nds_rd32(d, SX_RIGHT), b = (int32_t)nds_rd32(d, SX_BOTTOM);
-    const int32_t w = r - l + 1, h = b - t + 1;
-    if (w < 512 || h < 512) return false;                 // not a page render
-    if (out_w) *out_w = w;
-    if (out_h) *out_h = h;
+    const auto &r = update->rect;
+    // The sweep uses exclusive right and bottom edges. Keep the arithmetic in range.
+    if (r.left < 0 || r.top < 0 || r.right < r.left || r.bottom < r.top ||
+        r.right == INT32_MAX || r.bottom == INT32_MAX) return false;
+    update->width  = r.right - r.left + 1;
+    update->height = r.bottom - r.top + 1;
     return true;
+}
+
+bool nds_sunxi_read_page(const void *argp, struct nds_sunxi_update *page) {
+    return nds_sunxi_read_update(argp, page) && page->width >= 512 && page->height >= 512;
 }
 
 // ---- discovery logging -------------------------------------------------------------------
@@ -81,29 +71,25 @@ void nds_sunxi_probe(unsigned long request, const void *argp, int turn_pending) 
     if (!argp) return;
 
     if (request == NDS_SUNXI_WAIT) {
-        if (wait >= 40 || !nds_readable(argp, 8)) return;
+        uint32_t frame;
+        if (wait >= 40 || !nds_sunxi_copy(&frame, argp, sizeof(frame))) return;
         wait++;
-        NDS_LOG("sunxi WAIT frame=%u", nds_rd32((const uint8_t *)argp, 0));
+        NDS_LOG("sunxi WAIT frame=%u", frame);
         return;
     }
     if (request != NDS_SUNXI_UPDATE || upd >= 200) return;
-    if (!nds_readable(argp, NDS_SUNXI_WORDS * 4)) return;
+    struct nds_sunxi_update update;
+    if (!nds_sunxi_read_update(argp, &update)) return;
     upd++;
 
-    const uint8_t *u = (const uint8_t *)argp;
-    // The first couple get the whole buffer, so the decode above stays checkable from a log alone.
+    const uint32_t *u = update.args;
     if (upd <= 2)
-        NDS_LOG("sunxi UPDATE #%d ubuffer = %08x %08x %08x %08x %08x %08x %08x %08x", upd,
-                nds_rd32(u, 0), nds_rd32(u, 4), nds_rd32(u, 8), nds_rd32(u, 12),
-                nds_rd32(u, 16), nds_rd32(u, 20), nds_rd32(u, 24), nds_rd32(u, 28));
+        NDS_LOG("sunxi UPDATE #%d ubuffer = %08x %08x %08x %08x %08x %08x %08x", upd,
+                u[0], u[1], u[2], u[3], u[4], u[5], u[6]);
 
-    const uint8_t *d = nds_sunxi_desc(argp);
-    if (!d) return;
-    const int32_t l = (int32_t)nds_rd32(d, SX_LEFT),  t = (int32_t)nds_rd32(d, SX_TOP);
-    const int32_t r = (int32_t)nds_rd32(d, SX_RIGHT), b = (int32_t)nds_rd32(d, SX_BOTTOM);
-    NDS_LOG("sunxi UPD #%d rect=(%d,%d)-(%d,%d) %dx%d mode=0x%x f16=%u f20=%u turn=%d",
-            upd, l, t, r, b, r - l + 1, b - t + 1,
-            nds_rd32(u, SX_UB_MODE), nds_rd32(d, SX_F16), nds_rd32(d, SX_F20), turn_pending);
+    const auto &r = update.rect;
+    NDS_LOG("sunxi UPD #%d rect=(%d,%d)-(%d,%d) %dx%d mode=0x%x turn=%d",
+            upd, r.left, r.top, r.right, r.bottom, update.width, update.height, u[2], turn_pending);
 }
 
 // ---- the sweep ---------------------------------------------------------------------------
@@ -119,22 +105,15 @@ static int32_t nds_band_edge(int32_t l, int32_t W, int k, int N) {
 
 bool nds_sunxi_sweep(int fd, void *argp, const struct nds_sunxi_env *env, int *out_rc) {
     if (!env || !env->real_ioctl || !out_rc) return false;
-    uint8_t *d = nds_sunxi_desc(argp);
-    if (!d) return false;
-
-    const int32_t l = (int32_t)nds_rd32(d, SX_LEFT);
-    const int32_t r = (int32_t)nds_rd32(d, SX_RIGHT);
-    const int32_t W = r - l + 1;
-    int32_t h = 0;
-    if (!nds_sunxi_page_rect(argp, nullptr, &h)) return false;
-
+    const int32_t l = env->page.rect.left, W = env->page.width;
     const int N = env->bands < 2 ? 2 : (env->bands > 32 ? 32 : env->bands);
     const uint32_t band_mode = env->band_mode ? env->band_mode : SX_MODE_BAND_DEF;
 
-    // Only the words this changes are touched, and each is saved first, so the caller's buffer comes
-    // back exactly as it arrived. That avoids copying a struct whose total size is unknown.
-    const uint32_t save_l = nds_rd32(d, SX_LEFT), save_r = nds_rd32(d, SX_RIGHT);
-    const uint32_t save_mode = nds_rd32((const uint8_t *)argp, SX_UB_MODE);
+    // Change only our copies. Keep Nickel's layer, frame id and rotation pointers so the
+    // driver reads the original layers and writes the frame id back to Nickel as usual.
+    struct nds_sunxi_update band = env->page;
+    band.args[0] = (uint32_t)(uintptr_t)&band.rect;
+    band.args[2] = band_mode;
 
     int rc = -1;
     bool any = false;
@@ -144,24 +123,19 @@ bool nds_sunxi_sweep(int fd, void *argp, const struct nds_sunxi_env *env, int *o
         const int32_t right = nds_band_edge(l, W, col + 1, N) - 1;
         if (right < left) continue;                       // a band the alignment collapsed to nothing
 
-        nds_wr32(d, SX_LEFT,  (uint32_t)left);
-        nds_wr32(d, SX_RIGHT, (uint32_t)right);
-        nds_wr32((uint8_t *)argp, SX_UB_MODE, band_mode);
-        rc = env->real_ioctl(fd, NDS_SUNXI_UPDATE, argp);
+        band.rect.left = left;
+        band.rect.right = right;
+        rc = env->real_ioctl(fd, NDS_SUNXI_UPDATE, band.args);
         if (rc >= 0) {
             any = true;
             // The update ioctl RETURNS the frame id (the ids climb by exactly one per band), so each
             // band can be waited on by its own id. Without this the driver drops bands: the first
             // attempt submitted them back to back and only some reached the panel.
-            uint32_t frame[2] = { (uint32_t)rc, 0 };
+            uint32_t frame[NDS_SUNXI_WORDS] = { (uint32_t)rc };
             env->real_ioctl(fd, NDS_SUNXI_WAIT, frame);
         }
         if (env->delay_us > 0 && k != N - 1) usleep((useconds_t)env->delay_us);
     }
-
-    nds_wr32(d, SX_LEFT,  save_l);
-    nds_wr32(d, SX_RIGHT, save_r);
-    nds_wr32((uint8_t *)argp, SX_UB_MODE, save_mode);
 
     if (!any) {                                           // every band refused: draw the page normally
         NDS_LOG("sunxi sweep: all %d bands failed, falling back to the original update", N);
@@ -171,10 +145,10 @@ bool nds_sunxi_sweep(int fd, void *argp, const struct nds_sunxi_env *env, int *o
     if (nds_verbose_enabled)
         NDS_LOG("sunxi sweep: %d bands over %dx%d %s, first=[%d..%d] last=[%d..%d], "
                 "mode 0x%x->0x%x, delay=%dus, last frame=%d",
-                N, (int)W, (int)h, env->rtl ? "R->L" : "L->R",
+                N, (int)W, (int)env->page.height, env->rtl ? "R->L" : "L->R",
                 (int)nds_band_edge(l, W, 0, N), (int)(nds_band_edge(l, W, 1, N) - 1),
                 (int)nds_band_edge(l, W, N - 1, N), (int)(nds_band_edge(l, W, N, N) - 1),
-                save_mode, band_mode, env->delay_us, rc);
+                env->page.args[2], band_mode, env->delay_us, rc);
     *out_rc = rc;
     return true;
 }

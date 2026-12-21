@@ -22,9 +22,8 @@
 // M, so that wait resolves. If the last strip fails to submit, we resubmit the original update.
 //
 // SAFETY. Default mode is "sweep" (the wipe is on out of the box), with "observe" (pure passthrough +
-// logging) and "off" (fully inert) as fallbacks. Only the hwtcon and mxcfb interfaces are handled; any
-// other device (e.g. AllWinner/sunxi) is left untouched and reads as unsupported. In "sweep",
-// only a full-screen update that immediately follows a page turn is ever touched; everything else
+// logging) and "off" (fully inert) as fallbacks. The sweep handles hwtcon, current mxcfb and sunxi.
+// Only a qualifying update that immediately follows a page turn is swept. Everything else
 // passes byte-for-byte. Worst case of a bad sweep is a garbled frame fixed by the next refresh,
 // recoverable, not a brick. The config file is optional; without one the defaults apply.
 
@@ -404,29 +403,28 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
 
     // AllWinner (sunxi), handled by driver_sunxi.cc since its update model does not fit the platform
     // table. Best effort, like the current i.MX interface: the sweep is confirmed on an Elipsa but has
-    // not been seen on a Sage or on another board revision. The gate is the armed turn plus a
-    // full-screen rect, NOT the waveform, because every update on this hardware carries the same mode
-    // whether it is a page turn, the status bar or a menu.
+    // not been seen on a Sage or on another board revision. Check the armed turn and rectangle
+    // size because the flush mode alone does not identify a page turn.
     if (request == NDS_SUNXI_UPDATE && argp) nds_sunxi_active = true;
     if (request == NDS_SUNXI_UPDATE && argp && real_ioctl && !nds_safety_disabled && nds_sweep_mode()) {
         if (nds_turn_pending && (nds_now() - nds_turn_ts) > NDS_TURN_WINDOW_S)
             nds_turn_pending = 0;                      // stale: never sweep an unrelated later render
-        int32_t sw = 0, sh = 0;
-        if (nds_turn_pending && nds_sunxi_page_rect(argp, &sw, &sh)) {
+        struct nds_sunxi_env env;
+        if (nds_turn_pending && nds_sunxi_read_page(argp, &env.page)) {
             const bool want_anim = nds_gesture_animate();   // per-gesture toggles apply here too
             nds_turn_pending = 0;                      // consume the trigger either way, one per turn
             if (!want_anim) {
                 if (nds_verbose_enabled)
-                    NDS_LOG("no-anim [sunxi] %dx%d -> this gesture's toggle is off, passthrough", sw, sh);
+                    NDS_LOG("no-anim [sunxi] %dx%d -> this gesture's toggle is off, passthrough",
+                            env.page.width, env.page.height);
                 return real_ioctl(fd, request, argp);
             }
             bool rtl = nds_rtl();
             if (nds_turn_dir == 1) rtl = !rtl;         // a backward turn sweeps the other way
-            struct nds_sunxi_env env;
             env.real_ioctl = real_ioctl;
             // Config override first, exactly as the flat path does, so nds_strips tunes both.
             const char *sv = nds_global_config_get("nds_strips");
-            int sbands = (sv && *sv) ? atoi(sv) : nds_strips_for_width((uint32_t)sw, NDS_SUNXI_BAND_MILS);
+            int sbands = (sv && *sv) ? atoi(sv) : nds_strips_for_width((uint32_t)env.page.width, NDS_SUNXI_BAND_MILS);
             if (sbands < 2)  sbands = 2;
             if (sbands > 32) sbands = 32;
             env.bands      = sbands;
@@ -645,8 +643,6 @@ static int nds_init() {
     // Publish verbose tracing for the boot (observe mode / nds_log:1 / config problem) before the
     // hooks can fire, so a broken config's SWEEP/SKIP/turn traces are on when they're needed.
     nds_verbose_enabled = nds_verbose_compute();
-    if (nds_verbose_enabled)
-        nds_sunxi_init();          // address-validation fd for the sunxi probe; harmless elsewhere
     // Startup block (always logged): mod version, firmware version, then the effective settings.
     NDS_LOG("startup: NickelDissolve " NH_VERSION);
 #ifdef NDS_PRERELEASE
