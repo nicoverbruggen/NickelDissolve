@@ -4,30 +4,22 @@ All notable, user-visible changes to NickelDissolve. Release notes are generated
 
 ## v1.0
 
-### Added
-
-- NickelModManager can show NickelDissolve's version, description and creator.
-- The Kobo Elipsa 2E joins the Clara BW, Clara Colour and Libra Colour as an officially supported model.
-- The original Kobo Elipsa and Sage have best-effort animation support again. The mod uses Allwinner's regional display updates and waits for each band before sending the next.
-- Verbose logs can identify older i.MX display interfaces on devices such as the Glo HD, Touch 2.0, Aura ONE and first revisions of the Edition 2 models. Release builds leave animation off on these interfaces.
-
-### Changed
-
-- On the Libra Colour and Clara Colour, light-mode strips now use GLR16 (4) instead of GCK16 (8). Dark turns still use GLKW16 (9). Remove any temporary `nds_debug_strip_waveform` override to use these defaults.
-- The device guide now lists the Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2 and Aura H2O Edition 2 v2 as best effort. They use the display interface already handled for the Libra 2 and Clara 2E.
-- The automatic band count now uses estimated physical width when screen density is available. The automatic limit is 12 bands. You can still set `nds_strips` from 2 to 32.
-- The Reading settings row uses the detected display interface to choose between a plain switch, a switch with a warning and an Unsupported label.
-- On MediaTek and i.MX devices, the log now records failed strip submissions even when verbose logging is off.
-- On MediaTek devices, verbose logs now show the send and wait times for each band, the gap since the previous display update and how long Kobo waits for the driver.
-
 ### Fixed
 
-- On MediaTek readers, the mod avoids waiting twice for the last band when it can verify that Kobo will wait for the same update. The second wait could delay the next page turn.
-- The Reading settings switch now keeps your existing configuration if the mod cannot read or save the whole file. The switch still works for the current session.
-- On the original Elipsa and Sage, scheduled cleaning refreshes now pass through unchanged. Only recognised light and dark reading updates can animate.
-- On the Elipsa and Sage, animation no longer requires verbose logging. The mod now changes a copy of the display request for each band.
-- MediaTek waveform labels now identify 6 as `A2`, 8 as `GCK16` and 9 as `GLKW16`.
-- Verbose logs now record unfamiliar display requests to help diagnose devices that show no animation.
+- **Less delay between page turns.** On some Kobos, including the Libra Colour, you could feel a pause after each sweep when flipping through a book quickly.
+- **Light mode now uses the right screen refresh on the Clara Colour and Libra Colour.** In v0.6 and v0.7, the animation could use a Dark Mode refresh even on a white page. Dark Mode itself is unchanged.
+- **Your settings are preserved if a change can't be saved.** If NickelDissolve can't read or write your settings file, the animation switch still works, but the change only lasts until you restart.
+
+### Device support
+
+- **The Kobo Elipsa 2E is now officially supported.** It joins the Clara BW, Clara Colour and Libra Colour.
+- **Page turns animate again on the original Elipsa and Sage.** Support is best effort. You'll still see Kobo's usual full-screen flash when it's time to clear the screen.
+- **Reading settings now show whether your Kobo can animate page turns.** You'll see a warning on best-effort models, including the Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2 and Aura H2O Edition 2 v2. On unsupported devices, the switch is replaced by an Unsupported label.
+
+### Improved
+
+- **The sweep adjusts to the width of your screen.** NickelDissolve now uses the screen's physical size to choose how many bands to draw. If you've set your own band count, it stays the same.
+- **NickelModManager now shows the installed version** along with a short description and the creator's name.
 
 ## v0.7
 

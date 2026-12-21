@@ -31,8 +31,6 @@ HWTCON and MXCFB use integer division for the strip width. The rightmost strip t
 
 ### Light, dark and colour pages
 
-After v0.7, we changed the light-mode waveform for the Libra Colour and Clara Colour as part of the work on v1.0. For the measurements and findings, see [GLR16.md](GLR16.md).
-
 These IDs belong to the **driver interface**. Using a number from the wrong column can request a different waveform.
 
 | Raw ID | HWTCON (Libra Colour header) | MXCFB (Libra 2 driver) |
