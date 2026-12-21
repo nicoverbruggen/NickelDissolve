@@ -355,12 +355,14 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
             nds_turn_pending = 0;                      // stale: never sweep an unrelated later render
         struct nds_sunxi_env env;
         if (nds_turn_pending && nds_sunxi_read_page(argp, &env.page)) {
-            const bool want_anim = nds_gesture_animate();   // per-gesture toggles apply here too
-            nds_turn_pending = 0;                      // consume the trigger either way, one per turn
-            if (!want_anim) {
+            nds_turn_pending = 0;  // A cleaning refresh also consumes the turn.
+            const uint32_t mode = env.page.args[2];
+            const bool want_anim = nds_gesture_animate();
+            if (!want_anim || !nds_sunxi_turn_mode(mode)) {
                 if (nds_verbose_enabled)
-                    NDS_LOG("no-anim [sunxi] %dx%d -> this gesture's toggle is off, passthrough",
-                            env.page.width, env.page.height);
+                    NDS_LOG("no-anim [sunxi] %dx%d mode=0x%x -> %s, passthrough",
+                            env.page.width, env.page.height, mode,
+                            want_anim ? "not a reading mode" : "gesture disabled");
                 return real_ioctl(fd, request, argp);
             }
             bool rtl = nds_rtl();

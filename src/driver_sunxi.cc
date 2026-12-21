@@ -21,18 +21,15 @@
 //   ubuffer[5] -> rotation
 //   ubuffer[6]  = final argument copied by disp2, passed through unchanged
 
-// AllWinner flush modes, from the kernel's own help text. A bitmask, not an enum, with 0x400 marking
-// the regional ("RECT") variants:
-//     EINK_INIT_MODE 0x01   EINK_DU_MODE 0x02   EINK_GC16_MODE 0x04   EINK_GC16_LOCAL_MODE 0x84
-//     EINK_DU_RECT_MODE 0x402   EINK_GC16_RECT_MODE 0x404   EINK_A2_RECT_MODE 0x410
-//     EINK_GC16_LOCAL_RECT_MODE 0x484
-//
-// GC16 (0x04) is the full black-flash refresh. Reissuing a page turn's own update per band while it
-// says GC16 gives one flash PER BAND: slow, and it looks broken. That is what the first Elipsa attempt
-// did. The bands need a flashless regional mode instead, the same idea as def_strip_wf on hwtcon.
-// 0x420 is the default because the device demonstrably uses it for status-bar redraws that never
-// flash, so it is known-good on this panel rather than guessed from the bitmask.
-#define SX_MODE_BAND_DEF 0x420u
+// Match the entire mode word. Replacing a full refresh or dropping an unfamiliar flag
+// could suppress Nickel's cleaning refresh. Both reading modes include the regional bit.
+#define SX_MODE_TURN_LIGHT 0x80440u  // GLR16 (0x40) + regional (0x400) + REGAL (0x80000)
+#define SX_MODE_TURN_DARK  0x494u    // GLK16 (0x94) + regional
+#define SX_MODE_BAND_DEF   0x420u    // GL16 (0x20) + regional
+
+bool nds_sunxi_turn_mode(uint32_t mode) {
+    return mode == SX_MODE_TURN_LIGHT || mode == SX_MODE_TURN_DARK;
+}
 
 // ---- read Nickel's arguments -------------------------------------------------------------
 // A write to /dev/null can succeed without reading a byte. Ask the kernel to copy the data

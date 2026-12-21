@@ -36,6 +36,9 @@ struct nds_sunxi_update {
 // Copy the update once so the page check and the sweep use the same rectangle.
 bool nds_sunxi_read_page(const void *argp, struct nds_sunxi_update *page);
 
+// Check the packed mode only after the large rectangle has consumed the pending turn.
+bool nds_sunxi_turn_mode(uint32_t mode);
+
 // Target band width for this interface, in thousandths of an inch. Much wider than the ~354 the
 // MediaTek and i.MX devices use, because a band costs far more here: each one is a full
 // completion-waited refresh on an older controller driving a large panel. Set from what actually

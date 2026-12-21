@@ -20,6 +20,7 @@ All notable, user-visible changes to NickelDissolve. Release notes are generated
 
 ### Fixed
 
+- On the original Elipsa and Sage, scheduled cleaning refreshes now pass through unchanged. Only recognised light and dark reading updates can animate.
 - On the Elipsa and Sage, animation no longer requires verbose logging. The mod now changes a copy of the display request for each band.
 - MediaTek waveform labels now identify 6 as `A2`, 8 as `GCK16` and 9 as `GLKW16`.
 - Verbose logs now record unfamiliar display requests to help diagnose devices that show no animation.

@@ -25,7 +25,7 @@ A **rectangle** specifies where to update. The **update mode** and **waveform** 
 |---|---|---|
 | [MediaTek HWTCON](src/driver_hwtcon.cc) | `GL16` (3), `GLR16` (4) or `GLKW16` (9), in either mode | Partial mode. On a colour display use GLR16 (4) for input 3 or 4, and GLKW16 (9) for input 9. Otherwise keep the input waveform. |
 | [NXP MXCFB](src/driver_mxcfb.cc), 72 bytes | Partial mode with ID 5, 6, 7 or 10 | Partial mode with the input waveform. |
-| [Allwinner sunxi](src/driver_sunxi.cc) | A large `DISP_EINK_UPDATE2` rectangle. There is no waveform filter. | Replace the packed mode word with `0x420` (GL16 plus the regional bit). |
+| [Allwinner sunxi](src/driver_sunxi.cc) | `DISP_EINK_UPDATE2` with the exact mode word `0x80440` (light) or `0x494` (dark) | Replace the packed mode word with `0x420` (GL16 plus the regional bit). |
 
 HWTCON and MXCFB use integer division for the strip width. The rightmost strip takes the remainder even when sent first. Allwinner uses inclusive endpoints and rounds interior boundaries down to multiples of eight pixels relative to the left edge. The mod leaves the outer edges in place.
 
@@ -67,7 +67,9 @@ A change from an ordinary update to the first colour-panel strip can trigger thi
 
 Nickel decides when to request a cleaning refresh. The reader's counter, chapter changes and content can affect this decision. The mod does not run its own page counter or send a cleaning refresh after each sweep.
 
-On HWTCON, input IDs 2 and 8 pass through even with the experimental waveform filter disabled. On MXCFB, ID 2 and all full-mode requests pass through. When the reading view is open and such a request arrives without a pending turn, the mod also skips the next large non-flash update from the same gesture within about two seconds. These checks cover specific requests. They cannot identify every refresh that looks like a flash. In particular, Allwinner does not use this check.
+On HWTCON, input IDs 2 and 8 pass through even with the experimental waveform filter disabled. On MXCFB, ID 2 and all full-mode requests pass through. When the reading view is open and such a request arrives without a pending turn, the mod also skips the next large non-flash update from the same gesture within about two seconds. These checks cover specific requests. They cannot identify every refresh that looks like a flash.
+
+On the original Elipsa and Sage, Allwinner packs the waveform and flags into one word. The light reading mode combines GLR16 (`0x40`), regional (`0x400`) and REGAL (`0x80000`). The expected dark mode combines GLK16 (`0x94`) and regional. The mod passes every other word through unchanged, including GC16 (`0x4` or `0x80000004`), GCK16 (`0x80000090`), AUTO and requests with extra flags. A large cleaning refresh consumes the pending turn. Allwinner has no separate check for an unarmed flash.
 
 ## Pacing, waits and failures
 
@@ -191,7 +193,7 @@ The following addresses are hexadecimal virtual addresses in the named 4.x binar
 | 4.46.23852 `libnickel.so.1.0.0` | Hybrid text and image regions at `0xf9fc78–0xfa01ac`, refresh decisions at `0xfa05b8–0xfa07d2`. |
 | 4.46.23852 `platforms/libkobo.so` | `KoboScreenMTK::handleAutoWfm` at `0x262f0–0x265a4`. The dark branch stores 9 at `0x26322–0x26324`. The grey check at `0x2658a` selects 4 or 11. |
 | 4.46.23852 `platforms/libkobo.so` | The tracked MediaTek path can wait for the preceding marker's completion at `0x27300–0x27320` before sending at `0x26f18`. Later waits at `0x27ed6–0x27f02` use submission. The override path at `0x26d74–0x26dae` can ask about a projected marker before sending the batch. |
-| 4.38.23852 `platforms/libkobo.so` | MediaTek completion waits at `0x210a4–0x210c6` and `0x220c4–0x220ec`. NXP sends at `0x16980` and `0x17c98`, waveform choices at `0x17f98–0x17ff2`. Allwinner `Disp::flush` at `0x1ab1c–0x1abae`, frame wait at `0x1a574`. |
+| 4.38.23852 `platforms/libkobo.so` | MediaTek completion waits at `0x210a4–0x210c6` and `0x220c4–0x220ec`. NXP sends at `0x16980` and `0x17c98`, waveform choices at `0x17f98–0x17ff2`. Allwinner mode packing at `0x1beb8–0x1bf96`, `Disp::flush` at `0x1ab1c–0x1abae`, frame wait at `0x1a574`. |
 
 ### Checking the Libra Colour waveform IDs
 

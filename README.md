@@ -9,7 +9,7 @@ NickelDissolve adds a Kindle-style page-turn animation to Kobo's built-in reader
 
 Swipes, taps and page-turn buttons can all trigger the animation. By default, the next page sweeps from right to left and the previous page sweeps the other way. The direction follows Kobo's next or previous page command, even if you change the tap zones. You can turn the animation off for individual gestures.
 
-Some turns still use Kobo's normal refresh. For example, on the supported models, a scheduled flash can replace the sweep. On colour readers, the mod uses the refresh type Kobo requests to decide whether to animate an area. Kobo can update text and pictures separately, so part of a page with colour content can still animate. In Dark Mode even the whole page can animate.
+Some turns still use Kobo's normal refresh. For example, a scheduled flash can replace the sweep, including on the original Elipsa and Sage. On colour readers, the mod uses the refresh type Kobo requests to decide whether to animate an area. Kobo can update text and pictures separately, so part of a page with colour content can still animate. In Dark Mode even the whole page can animate.
 
 ## Which devices work?
 
