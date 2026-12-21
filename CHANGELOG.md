@@ -17,7 +17,7 @@ All notable, user-visible changes to NickelDissolve. Release notes are generated
 - The automatic band count now uses estimated physical width when screen density is available. The automatic limit is 12 bands. You can still set `nds_strips` from 2 to 32.
 - The Reading settings row uses the detected display interface to choose between a plain switch, a switch with a warning and an Unsupported label.
 - On MediaTek and i.MX devices, the log now records failed strip submissions even when verbose logging is off.
-- On MediaTek devices, verbose logs now show how long the mod waits for the final band and how long Kobo waits for the driver. Each entry includes the wait result.
+- On MediaTek devices, verbose logs now show the send and wait times for each band, the gap since the previous display update and how long Kobo waits for the driver.
 
 ### Fixed
 

@@ -223,10 +223,25 @@ static int nds_strips_for_width(uint32_t width, int band_mils) {
 // was tried and pulled: it would have retuned the tested devices toward a target that was picked
 // rather than measured, changing hardware that already behaves well. The measurement stays because it
 // is what a real target would have to be calibrated FROM, starting with a device known to feel right.
-static void nds_note_band_time(int bands, uint64_t took_us) {
+static void nds_note_band_time(int bands, uint64_t took_us,
+                               const struct nds_hwtcon_timing *timing = nullptr) {
     if (!nds_verbose_enabled || bands < 1 || took_us == 0) return;
-    NDS_LOG("sweep timing: %d bands in %lums (%luus/band)", bands,
-            (unsigned long)(took_us / 1000), (unsigned long)(took_us / (uint64_t)bands));
+    // Keep one log write per sweep, even with 32 bands. Each pair takes
+    // at most 22 characters including the leading space and separator.
+    char details[840] = {};
+    if (timing && timing->count) {
+        int pos = snprintf(details, sizeof(details), " marker=%u first=%u idle_ms=%llu send/wait_us=",
+                           timing->final_marker, timing->first_marker, (unsigned long long)timing->idle_ms);
+        for (int i = 0; i < timing->count && pos >= 0 && (size_t)pos < sizeof(details); i++) {
+            const int wait = timing->wait_us[i];
+            if (wait == -2)
+                pos += snprintf(details + pos, sizeof(details) - pos, " %d/-", timing->send_us[i]);
+            else
+                pos += snprintf(details + pos, sizeof(details) - pos, " %d/%d", timing->send_us[i], wait);
+        }
+    }
+    NDS_LOG("sweep timing: %d bands in %lums (%luus/band)%s", bands,
+            (unsigned long)(took_us / 1000), (unsigned long)(took_us / (uint64_t)bands), details);
 }
 
 static int nds_default_strips() {
@@ -462,12 +477,14 @@ static int nds_ioctl(int fd, unsigned long request, void *argp, uintptr_t caller
                         env.idle_any_us      = nds_turn_idle_any_us;
                         env.ephemeral_marker = &nds_ephemeral_marker;
 
+                        struct nds_hwtcon_timing samples;
+                        auto *timing = nds_verbose_enabled && nds_is_hwtcon(plat) ? &samples : nullptr;
                         const uint64_t t0 = nds_now_us();
-                        if (nds_is_hwtcon(plat)) nds_hwtcon_sweep(fd, plat, u, &env, caller);
+                        if (nds_is_hwtcon(plat)) nds_hwtcon_sweep(fd, plat, u, &env, caller, timing);
                         else                     nds_mxcfb_sweep(fd, plat, u, &env);
                         const uint64_t took = nds_now_us() - t0;
                         nds_last_send_us = nds_now_us();   // strips bypassed this hook; re-anchor idle
-                        nds_note_band_time(env.bands, took);
+                        nds_note_band_time(env.bands, took, timing);
                     }
                     return 0;   // the sweep handles any retry of the original request
                 }

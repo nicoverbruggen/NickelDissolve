@@ -63,6 +63,10 @@ On MediaTek, match a `final-strip` line to Nickel's `ioctl` wait by marker. A `d
 
 Verbose mode traces up to 40 final strip decisions and includes Nickel's waits in the first 160 logged display ioctls with magic `F`. Timed entries show submission or completion, the return code (`rc`) and `errno` on failure. `elapsed_us` measures time inside the wait ioctl in microseconds (-1 if unavailable). It does not measure when the panel visibly settles. The sweep time excludes any wait that Nickel issues after the mod returns from the send.
 
+On MediaTek, each verbose `sweep timing` line lists `send/wait_us` pairs in submission order, starting at the leading edge. Each pair gives the time in microseconds inside the send and wait ioctls. A dash means the mod made no local wait for that band. Check for a deferred wait or a failed send. A value of `-1` means the timer was unavailable. The mod collects the samples in memory and writes them after the sweep.
+
+Use `first` for the first temporary marker. Add one for each subsequent band except the last, which uses `marker`. Compare the first pair with later pairs and the sum with the sweep time. The total can include delays, logging, prewarming and retries. `idle_ms` is the gap since the last recognised update or the end of the last sweep. It does not report the power state.
+
 The file logger checks the size at its first write. If the file already exceeds 256 KiB, it tries to rename it to `nickel-dissolve.log.old`. The active log can grow beyond that threshold.
 
 ## Firmware compatibility

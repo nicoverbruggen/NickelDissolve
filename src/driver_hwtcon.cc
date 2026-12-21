@@ -1,5 +1,6 @@
 // MediaTek `hwtcon` e-ink driver. See driver_hwtcon.h.
 
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <unistd.h>
@@ -35,28 +36,49 @@ const char *nds_hwtcon_wf_name(uint32_t wf) {
     }
 }
 
-// Both waits start with a marker. Capture it before the driver can write back to the argument.
-int nds_hwtcon_trace_wait(int (*real_ioctl)(int, unsigned long, void *), int fd,
-                          unsigned long request, void *argp, const char *source, int number) {
-    const uint32_t marker = nds_rd32((const uint8_t *)argp, 0);
+// Keep errno intact for strip failures and for Nickel. A failed clock read
+// must never prevent an ioctl or turn a missing sample into a long wait.
+static int timed_ioctl(int (*fn)(int, unsigned long, void *), int fd, unsigned long request,
+                       void *arg, int *elapsed_us) {
+    if (!elapsed_us) return fn(fd, request, arg);
     const int saved = errno;
     struct timespec start, end;
     const bool timed = clock_gettime(CLOCK_MONOTONIC, &start) == 0;
     errno = saved;
-    const int rc = real_ioctl(fd, request, argp);
+    const int rc = fn(fd, request, arg);
     const int error = errno;
-    long long elapsed_us = -1;
-    if (timed && clock_gettime(CLOCK_MONOTONIC, &end) == 0)
-        elapsed_us = ((end.tv_sec - start.tv_sec) * 1000000000LL + end.tv_nsec - start.tv_nsec) / 1000;
-    NDS_LOG("%s #%d WAIT_%s marker=%u elapsed_us=%lld rc=%d errno=%d", source, number,
+    *elapsed_us = -1;
+    if (timed && clock_gettime(CLOCK_MONOTONIC, &end) == 0) {
+        const long long us = ((end.tv_sec - start.tv_sec) * 1000000000LL + end.tv_nsec - start.tv_nsec) / 1000;
+        if (us >= 0 && us <= INT_MAX) *elapsed_us = (int)us;
+    }
+    errno = error;
+    return rc;
+}
+
+static void log_wait(const char *source, int number, unsigned long request, uint32_t marker,
+                     int elapsed_us, int rc) {
+    const int error = errno;
+    NDS_LOG("%s #%d WAIT_%s marker=%u elapsed_us=%d rc=%d errno=%d", source, number,
             request == NDS_HWTCON.wait_cmpl ? "COMPLETE" : "SUBMISSION", marker, elapsed_us, rc, rc < 0 ? error : 0);
     errno = error;
+}
+
+// Both waits start with a marker. Capture it before the driver can write back to the argument.
+int nds_hwtcon_trace_wait(int (*real_ioctl)(int, unsigned long, void *), int fd,
+                          unsigned long request, void *argp, const char *source, int number) {
+    const uint32_t marker = nds_rd32((const uint8_t *)argp, 0);
+    int elapsed_us;
+    const int rc = timed_ioctl(real_ioctl, fd, request, argp, &elapsed_us);
+    log_wait(source, number, request, marker, elapsed_us, rc);
     return rc;
 }
 
 // Divide the original rectangle into partial updates.
 void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *orig,
-                      const struct nds_sweep_env *env, uintptr_t caller) {
+                      const struct nds_sweep_env *env, uintptr_t caller,
+                      struct nds_hwtcon_timing *timing) {
+    if (timing) timing->count = 0;
     if (!plat || !orig || !env || !env->real_ioctl) return;
 
     const uint32_t M  = nds_rd32(orig, OFF_MARKER);
@@ -91,6 +113,12 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
                     env->rtl ? "right" : "left", rc, (unsigned long)(nds_now_us() - st0));
     }
 
+    if (timing) {
+        timing->first_marker = *env->ephemeral_marker;
+        timing->final_marker = M;
+        timing->idle_ms = env->idle_any_us / 1000;
+        timing->count = N;
+    }
     bool m_ok = false;
     for (int k = 0; k < N; k++) {
         const int col = env->rtl ? (N - 1 - k) : k;
@@ -109,7 +137,8 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
         const uint32_t mk = last ? M : (*env->ephemeral_marker + (uint32_t)k);
         nds_wr32(v, OFF_MARKER, mk);
 
-        if (env->real_ioctl(fd, plat->send, v) < 0) {
+        if (timing) timing->wait_us[k] = -2;  // no local wait on failure or handoff
+        if (timed_ioctl(env->real_ioctl, fd, plat->send, v, timing ? &timing->send_us[k] : nullptr) < 0) {
             nds_log_strip_failure(plat->name, k + 1, N, mk, nds_rd32(v, OFF_WAVEFORM));
             continue;
         }
@@ -122,10 +151,11 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
         if (last && !env->wait_complete && nds_blit_defer(caller, fd, mk, wait)) {
             if (nds_verbose_enabled && traced < 40)
                 NDS_LOG("final-strip #%d deferred WAIT_SUBMISSION marker=%u", ++traced, mk);
-        } else if (last && nds_verbose_enabled && traced < 40)
-            nds_hwtcon_trace_wait(env->real_ioctl, fd, wait, md, "final-strip", ++traced);
-        else
-            env->real_ioctl(fd, wait, md);
+        } else {
+            const int rc = timed_ioctl(env->real_ioctl, fd, wait, md, timing ? &timing->wait_us[k] : nullptr);
+            if (last && timing && traced < 40)
+                log_wait("final-strip", ++traced, wait, mk, timing->wait_us[k], rc);
+        }
         if (env->delay_us > 0 && !last) usleep((useconds_t)env->delay_us);
     }
     // Retry the original request once if no accepted strip carried Nickel's marker.
