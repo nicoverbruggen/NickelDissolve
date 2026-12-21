@@ -17,7 +17,7 @@ extern "C" {
 #define WF_GL16    3u
 #define WF_GLR16   4u
 #define WF_A2      6u
-#define WF_GCK16   8u    // also used for light strips on colour panels
+#define WF_GCK16   8u
 #define WF_GLKW16  9u    // dark-mode reading turn (the GLR16 counterpart)
 #define WF_GCC16  10u
 #define WF_GLRC16 11u

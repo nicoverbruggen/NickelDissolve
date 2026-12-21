@@ -244,11 +244,11 @@ static bool nds_panel_is_color() {
     }
     return cached == 1;
 }
-// On colour HWTCON panels the mod keeps GLKW16 for dark turns and requests GCK16
+// On colour HWTCON panels the mod keeps GLKW16 for dark turns and requests GLR16
 // for other eligible turns. This is the mod's policy, independent of Nickel's theme.
 static uint32_t nds_default_strip_wf(const struct nds_platform *plat, uint32_t turn_wf) {
     if (plat->cfa_field && nds_panel_is_color())
-        return (turn_wf == WF_GLKW16) ? WF_GLKW16 : WF_GCK16;
+        return (turn_wf == WF_GLKW16) ? WF_GLKW16 : WF_GLR16;
     return plat->def_strip_wf;  // 0 keeps the input waveform
 }
 static int  nds_strips()      { const char *v = nds_global_config_get("nds_strips"); int n = (v && *v) ? atoi(v) : nds_default_strips(); if (n < 2) n = 2; if (n > 32) n = 32; return n; }
@@ -578,7 +578,7 @@ static int nds_init() {
     nds_log_firmware();
     nds_log_hwconfig();
     NDS_LOG("startup: auto-tuning -> band count by physical panel width (~0.35in per band; panel dpi=%d, "
-            "0=unknown, falls back to pixel width), colour HWTCON defaults: GCK16(8), GLKW16(9) for GLKW16 turns", nds_panel_dpi());
+            "0=unknown, falls back to pixel width), colour HWTCON defaults: GLR16(4), GLKW16(9) for GLKW16 turns", nds_panel_dpi());
     // The plugin normally loads with the Qt application already up (Qt scans imageformats
     // plugins on the main thread), so this usually succeeds right here; if not, the page-turn
     // hooks retry, and tap turns fall back to the legacy any-big-render behaviour until then.

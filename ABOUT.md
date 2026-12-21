@@ -23,7 +23,7 @@ A **rectangle** specifies where to update. The **update mode** and **waveform** 
 
 | Interface | Default candidate | What each strip requests |
 |---|---|---|
-| [MediaTek HWTCON](src/driver_hwtcon.cc) | `GL16` (3), `GLR16` (4) or `GLKW16` (9), in either mode | Partial mode. On a colour display use 8 for input 3 or 4, and 9 for input 9. Otherwise keep the input waveform. |
+| [MediaTek HWTCON](src/driver_hwtcon.cc) | `GL16` (3), `GLR16` (4) or `GLKW16` (9), in either mode | Partial mode. On a colour display use GLR16 (4) for input 3 or 4, and GLKW16 (9) for input 9. Otherwise keep the input waveform. |
 | [NXP MXCFB](src/driver_mxcfb.cc), 72 bytes | Partial mode with ID 5, 6, 7 or 10 | Partial mode with the input waveform. |
 | [Allwinner sunxi](src/driver_sunxi.cc) | A large `DISP_EINK_UPDATE2` rectangle. There is no waveform filter. | Replace the packed mode word with `0x420` (GL16 plus the regional bit). |
 
@@ -49,7 +49,7 @@ These IDs belong to the **driver interface**. Using a number from the wrong colu
 | 11 | GLRC16 | No entry |
 | 257 | AUTO | AUTO |
 
-The mod asks `Device::getCurrentDevice()->hasColorDisplay()` to choose the HWTCON strip waveform. If the query is unavailable, it keeps the original waveform. It infers a dark turn from the incoming ID 9. It does not read the theme setting. **An incoming 8 passes through, but the mod itself requests 8 for light strips on colour panels.** Both uses of 8 mean GCK16 at this interface. The driver can map that ID to a different waveform slot.
+The mod asks `Device::getCurrentDevice()->hasColorDisplay()` to choose the HWTCON strip waveform. If the query is unavailable, it keeps the original waveform. It infers a dark turn from the incoming ID 9. It does not read the theme setting. An incoming GCK16 (8) passes through. Versions 0.6 and 0.7 requested 8 for light strips on colour panels. Their guides incorrectly called it GLKW16. Both Kobo’s driver and libkobo call 8 GCK16 and 9 GLKW16.
 
 Kaleido uses a colour filter array (CFA). The mod does not inspect pixels. It skips HWTCON requests for GCC16 and GLRC16 by default and adds `HWTCON_FLAG_CFA_SKIP` to swept HWTCON strips. This asks the driver to skip colour processing. The flag is set even if the panel query returns mono.
 
@@ -57,9 +57,9 @@ This filter can miss colour. In firmware 4.46.23852, one `KoboScreenMTK::handleA
 
 ### HWTCON night mode and the first strip
 
-The [Libra Colour driver](#public-sources) starts with waveform-based night mode enabled. It translates the requested ID before it submits the task. While this feature is enabled, translated IDs 8 and 9 select night mode and other IDs clear it. This path leaves framebuffer inversion off. An explicit `HWTCON_SET_NIGHTMODE` command disables waveform-based selection and controls inversion separately. A light page can therefore request a strip that selects driver night mode without changing the reader's theme.
+The [Libra Colour driver](#public-sources) starts with waveform-based night mode enabled. It translates the requested ID before it submits the task. While this feature is enabled, translated IDs 8 and 9 select night mode and other IDs clear it. This path leaves framebuffer inversion off. An explicit `HWTCON_SET_NIGHTMODE` command disables waveform-based selection and controls inversion separately. The old light strip request (8) could select driver night mode even on a light page. The new request (4) keeps the usual light text waveform.
 
-When night mode or the temperature zone changes, the driver waits for active waveform lookup tables (LUTs) to become free before it reassigns slots. The waveform file also matters. The driver's `0x16` table maps both 8 and 9 to slot 2. Its `0x72` table gives them separate slots 8 and 9.
+When night mode or the temperature zone changes, the driver waits for active waveform lookup tables (LUTs) to become free before it reassigns slots. The waveform file also matters. Both the `0x16` and `0x72` tables map 4 to slot 4. The `0x16` table maps both 8 and 9 to slot 2. The `0x72` table gives them separate slots 8 and 9.
 
 A change from an ordinary update to the first colour-panel strip can trigger this wait if the translated ID changes the night state. Repeated strips in the same state do not require a change. To see whether this explains a pause, compare the effective waveform, night state, temperature zone, slot wait and power-up timing on the reader. A log of requested IDs alone cannot establish the cause.
 
@@ -120,7 +120,7 @@ The automatic count rounds to the nearest strip and stays between 2 and 12. It d
 
 | Key | Default | Effect |
 |---|---|---|
-| `nds_debug_strip_waveform` | 0 | Use the defaults above. A positive decimal value overrides the strip waveform or Allwinner mode word. Use `1056` for `0x420`. The parser reads `0x420` as zero. |
+| `nds_debug_strip_waveform` | 0 | Use the defaults above. A positive decimal value overrides the strip waveform or Allwinner mode word. It also overrides dark turns. Remove it after testing and reboot. Use `1056` for `0x420`. The parser reads `0x420` as zero. |
 | `nds_debug_wait` | `submission` | `complete` asks for a completion wait after each successful HWTCON or MXCFB strip, including the last. MXCFB has no submission wait. Allwinner ignores this option. |
 | `nds_debug_cfa_skip` | 1 | Add `0x8000` to HWTCON strip flags. Setting 0 leaves any existing flag in place. |
 | `nds_debug_force_bw` | 0 | Add the CFA skip flag to every intercepted HWTCON send, including menus and covers. **Applies in observe mode too.** Off mode disables this override. Leave this off for a stock trace. |
@@ -193,12 +193,20 @@ The following addresses are hexadecimal virtual addresses in the named 4.x binar
 | 4.46.23852 `platforms/libkobo.so` | The tracked MediaTek path can wait for the preceding marker's completion at `0x27300–0x27320` before sending at `0x26f18`. Later waits at `0x27ed6–0x27f02` use submission. The override path at `0x26d74–0x26dae` can ask about a projected marker before sending the batch. |
 | 4.38.23852 `platforms/libkobo.so` | MediaTek completion waits at `0x210a4–0x210c6` and `0x220c4–0x220ec`. NXP sends at `0x16980` and `0x17c98`, waveform choices at `0x17f98–0x17ff2`. Allwinner `Disp::flush` at `0x1ab1c–0x1abae`, frame wait at `0x1a574`. |
 
+### Checking the Libra Colour waveform IDs
+
+In [Kobo’s 4.46.23852 download](https://ereaderfiles.kobo.com/firmwares/kobo13/Oct2026/kobo-update-4.46.23852.zip), both `upgrade/mt8113t-ntx/E70T00-A0x00/boot.img` and `E70T00-C0x00/boot.img` contain the same Linux 4.9.77 kernel. These addresses apply to that kernel.
+
+- `hwtcon_core_get_wf_mode_name` at `0xc04dd6c8` looks up 4, 8 and 9 as `glr16`, `gck16` and `glkw16`. Follow the branches to the string pointers at `0xc0d34a5c`, `0xc0d34a68` and `0xc0d34a6c`. Compare `KoboScreenMTK::idToWaveform` at `0x2570c` in the same package’s `platforms/libkobo.so`.
+- The send handler calls `wf_lut_wfmode_user2driver` at `0xc04d7704`. The driver checks the translated ID for night mode at `0xc04df110–0xc04df140`. Its REAGL check at `0xc04dccb8` accepts 4, 9 and 11. It excludes 8.
+- `wf_lut_parse_wf_file` selects the `0x16` table at `0xc09696bc` or the `0x72` table at `0xc0969644` for the corresponding waveform file version. The firmware package alone cannot tell you which waveform file a given panel uses.
+
 ### Public sources
 
 Kobo publishes compressed source archives. For a split archive join the parts in filename order before extracting it. The paths and line numbers below refer to files inside the named archive. These are driver sources. They can differ from the code in a shipped kernel.
 
 - [Libra Colour](https://github.com/kobolabs/Kobo-Reader/tree/7a762964e7fa71ad8e8df50dd1b6eee721a43217/hw/mt8113-libraC_vision7), `kernel.tar.zst.part-aa` and `part-ab`. Under `linux/v4.9/`, see `include/linux/hwtcon_ioctl_cmd.h` lines 38, 61–76, 118–142 and 180–197 for CFA, IDs, layout and commands. Under `drivers/misc/mediatek/hwtcon/`, see `hwtcon_fb.c` lines 388–437 and 527–575 for remapping and ignored requests.
-  - Night mode and slots in the same driver directory are in `hwtcon_fb.c` lines 745–755, 802–812 and 1571–1576, `hwtcon_core.c` lines 642, 887–910 and 1857–1895, and `hal/hwtcon_wf_lut_config.c` lines 102–190 and 833–869.
+  - Night mode and slots in the same driver directory are in `hwtcon_fb.c` lines 745–755, 802–812 and 1571–1576, `hwtcon_core.c` lines 637–642, 887–910, 1838–1895 and 2722–2756, and `hal/hwtcon_wf_lut_config.c` lines 102–190 and 833–869.
   - See `hwtcon_def.h` line 129 for the timeout and `hwtcon_core.c` lines 731–743, 761–862, 2115–2142, 2230–2250 and 2284–2312 for idle power, waits, submission, trigger and CFA. In the 4.46.23852 `kobo13` kernel, compare submission at `0xc04df980` with slot selection at `0xc04df9b4`, power at `0xc04df9d0` and trigger at `0xc04dfa3c`.
 - [Elipsa 2E](https://github.com/kobolabs/Kobo-Reader/tree/7a762964e7fa71ad8e8df50dd1b6eee721a43217/hw/mt8113-elipsa2e), `kernel.tar.bz2.partaa` and `partab`. See `kernel/linux/v4.9/include/linux/hwtcon_ioctl_cmd.h` lines 41–55, 103–120 and 159–175. Its waveform list omits the Libra Colour header's IDs 10 and 11.
 - [Libra 2](https://github.com/kobolabs/Kobo-Reader/tree/7a762964e7fa71ad8e8df50dd1b6eee721a43217/hw/imx6sll-libra2), `kernel.tar.bz2`. See `kernel/include/uapi/linux/mxcfb.h` lines 77–82, 96–101, 127–184 and 273–287. In `kernel/drivers/video/fbdev/mxc/mxc_epdc_v2_fb.c`, see lines 204–216 for IDs, 4331–4417 for merging, 5254–5307 and 7410–7510 for remapping, 5661–5729 for completion and 5837–5966 for request handling.

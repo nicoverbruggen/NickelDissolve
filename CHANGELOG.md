@@ -11,6 +11,7 @@ All notable, user-visible changes to NickelDissolve. Release notes are generated
 
 ### Changed
 
+- On the Libra Colour and Clara Colour, light-mode strips now use GLR16 (4) instead of GCK16 (8). Dark turns still use GLKW16 (9). Remove any temporary `nds_debug_strip_waveform` override to use these defaults.
 - The device guide now lists the Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2 and Aura H2O Edition 2 v2 as best effort. They use the display interface already handled for the Libra 2 and Clara 2E.
 - The automatic band count now uses estimated physical width when screen density is available. The automatic limit is 12 bands. You can still set `nds_strips` from 2 to 32.
 - The Reading settings row uses the detected display interface to choose between a plain switch, a switch with a warning and an Unsupported label.
@@ -20,7 +21,7 @@ All notable, user-visible changes to NickelDissolve. Release notes are generated
 ### Fixed
 
 - On the Elipsa and Sage, animation no longer requires verbose logging. The mod now changes a copy of the display request for each band.
-- MediaTek waveform labels now identify 6 as `A2`, 8 as `GCK16` and 9 as `GLKW16`. The animation uses the same waveform numbers as before.
+- MediaTek waveform labels now identify 6 as `A2`, 8 as `GCK16` and 9 as `GLKW16`.
 - Verbose logs now record unfamiliar display requests to help diagnose devices that show no animation.
 
 ## v0.7
