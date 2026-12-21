@@ -40,7 +40,7 @@ const char *nds_hwtcon_wf_name(uint32_t wf) {
     }
 }
 
-// Replace one full-screen update with N swept partial strips.
+// Replace one full-screen update with N swept strips.
 void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *orig,
                       const struct nds_sweep_env *env) {
     if (!plat || !orig || !env || !env->real_ioctl) return;
@@ -67,7 +67,7 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
         const uint32_t lx = env->rtl ? (x0 + W - NDS_PREWARM_PX) : x0;
         nds_wr32(v, OFF_TOP, y0);   nds_wr32(v, OFF_LEFT, lx);
         nds_wr32(v, OFF_WIDTH, NDS_PREWARM_PX); nds_wr32(v, OFF_HEIGHT, H);
-        nds_wr32(v, OFF_UPDMODE, UPD_PARTIAL);
+        nds_wr32(v, OFF_UPDMODE, env->strip_mode);
         if (env->strip_wf) nds_wr32(v, OFF_WAVEFORM, env->strip_wf);
         if (cfa_skip) nds_wr32(v, plat->flags_off, nds_rd32(v, plat->flags_off) | cfa_skip);
         const uint32_t mk = *env->ephemeral_marker + 0x200u;   // clear of the strip markers below
@@ -91,7 +91,7 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
         memcpy(v, orig, plat->size);
         nds_wr32(v, OFF_TOP, y0);    nds_wr32(v, OFF_LEFT, left);
         nds_wr32(v, OFF_WIDTH, width); nds_wr32(v, OFF_HEIGHT, H);
-        nds_wr32(v, OFF_UPDMODE, UPD_PARTIAL);
+        nds_wr32(v, OFF_UPDMODE, env->strip_mode);
         if (env->strip_wf) nds_wr32(v, OFF_WAVEFORM, env->strip_wf);
         if (cfa_skip) nds_wr32(v, plat->flags_off, nds_rd32(v, plat->flags_off) | cfa_skip);
         // The last strip carries Nickel's marker M (the strips ARE the final render); earlier strips

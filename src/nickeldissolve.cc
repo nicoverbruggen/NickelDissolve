@@ -3,7 +3,7 @@
 // A Kindle page turn sweeps the new page in as a directional wipe (a native MediaTek hardware
 // "swipe" the Kobo drivers don't expose). NickelDissolve approximates it from userspace: it takes
 // the single full-screen e-ink update Nickel issues per page turn and replaces it with a SEQUENCE
-// of partial updates over vertical strips, swept across the screen, so the new page appears
+// of updates over vertical strips, swept across the screen, so the new page appears
 // strip-by-strip. Only the driver's public update ioctl is used, with no driver patching.
 //
 // PLATFORM-AGNOSTIC. Kobo has two e-ink update interfaces with the SAME update-struct prefix
@@ -190,8 +190,8 @@ static bool nds_verbose_compute() {
 // to maintain. Config keys (nds_strips, nds_debug_strip_waveform) still win over both.
 //   * Band count follows the panel's PHYSICAL width, so a band covers about the same distance on
 //     every screen whatever its resolution (see nds_strips_for_width), capped at NDS_MAX_AUTO_STRIPS.
-//   * The band waveform is glkw16 (a Kaleido B&W-optimised mode, crisper bands) on colour panels,
-//     decided by Device::getCurrentDevice()->hasColorDisplay(); mono panels keep their reading wf.
+//   * The bands reuse the turn's own waveform and update mode on every panel. nds_crisp_bands:1 brings
+//     back the glkw16 colour-panel bands (decided by Device::getCurrentDevice()->hasColorDisplay()).
 static uint32_t nds_panel_max_dim = 0;   // longest panel edge seen so far (px); 0 until the first update
 // Band count scales so a band covers a similar PHYSICAL width on every device, which is what makes the
 // wipe read at the same pace regardless of screen size. The two tuned devices set the constant: a
@@ -283,16 +283,18 @@ static bool nds_panel_is_color() {
     }
     return cached == 1;
 }
-// Band waveform when nds_debug_strip_waveform is unset. On a colour Kaleido panel the crisp band mode
-// is kernel EPD id 8 while the reader is in day mode (turn GLR16); in dark mode the turn is GLKW16 and
-// id 8 ghosts, so the bands must use GLKW16 to match the dark reading waveform. cfa_field gates this to
-// the hwtcon/Kaleido interface, since those ids name other modes on mxcfb. On mono hwtcon and i.MX the
-// default is 0: reuse the turn's own waveform, which is already the right day/dark mode.
+// Band waveform when nds_debug_strip_waveform is unset: 0 = reuse the turn's own waveform on every
+// panel, so each band is Nickel's page turn clipped to its column. nds_crisp_bands:1 restores the
+// v0.6/v0.7 colour-panel bands: kernel EPD id 8 in day mode (crisper by eye) and GLKW16 in dark mode,
+// where id 8 ghosts badly. In day mode those go out PARTIAL (see nds_band_mode) and ghost more than a
+// stock turn, hence opt-in. cfa_field gates this to hwtcon/Kaleido, since those ids name other modes
+// on mxcfb.
 // Literal ids: the WF_* macros are defined further down; 8 = day band, 9 = GLKW16 dark band.
+static bool nds_crisp_bands() { return nds_global_config_bool("nds_crisp_bands", false); }
 static uint32_t nds_default_strip_wf(const struct nds_platform *plat, uint32_t turn_wf) {
-    if (plat->cfa_field && nds_panel_is_color())
+    if (plat->cfa_field && nds_crisp_bands() && nds_panel_is_color())
         return (turn_wf == 9u) ? 9u : 8u;   // dark turn (GLKW16) gets the dark band; else the day band
-    return plat->def_strip_wf;              // mono hwtcon / i.MX: 0 = reuse the turn's own waveform
+    return plat->def_strip_wf;              // 0 = reuse the turn's own waveform
 }
 static int  nds_strips()      { const char *v = nds_global_config_get("nds_strips"); int n = (v && *v) ? atoi(v) : nds_default_strips(); if (n < 2) n = 2; if (n > 32) n = 32; return n; }
 // Cold-controller mitigation (default off): when the EPD has been idle long enough to power down,
@@ -332,6 +334,20 @@ static bool nds_force_bw()    { return nds_global_config_bool("nds_debug_force_b
 // 0 = keep the turn's own waveform (platform-agnostic default); >0 = force a raw waveform id
 // (PLATFORM-SPECIFIC: e.g. GLR16 is 4 on hwtcon but 6 on mxcfb; use with care).
 static uint32_t nds_strip_wf() { const char *v = nds_global_config_get("nds_debug_strip_waveform"); if (!v || !*v) return 0; int w = atoi(v); return w > 0 ? (uint32_t)w : 0; }
+// Update mode for the bands. A band that keeps the turn's waveform also keeps its update_mode, so on
+// hwtcon it goes out FULL like Nickel's own turn. MTK pairs its REAGL modes (GLR16, and GLKW16 in dark
+// mode) with FULL; Nickel, FBInk and KOReader all do. Sent PARTIAL, the controller only drives pixels
+// whose value changed, so the faint edges REAGL would clean up stay on the glass and pile up turn after
+// turn. On i.MX the turn is PARTIAL already (a FULL update there is a flash, which is never swept). A
+// substituted band waveform (nds_crisp_bands, nds_debug_strip_waveform) stays PARTIAL as before, since
+// a GC-class mode like id 8 sent FULL would blink every band. nds_debug_strip_mode:partial|full forces
+// either one.
+static uint32_t nds_band_mode(uint32_t turn_mode, uint32_t turn_wf, uint32_t band_wf) {
+    const char *v = nds_global_config_get("nds_debug_strip_mode");
+    if (v && !strcasecmp(v, "partial")) return UPD_PARTIAL;
+    if (v && !strcasecmp(v, "full"))    return UPD_FULL;
+    return (band_wf == 0 || band_wf == turn_wf) ? turn_mode : (uint32_t)UPD_PARTIAL;
+}
 
 // ---- per-gesture gating -------------------------------------------------------------------
 // Whether the turn that just fired should animate, given its input type. The goToNextPage/
@@ -507,8 +523,10 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
                     bool rtl = nds_rtl(); if (nds_turn_dir == 1) rtl = !rtl;
                     static int swept = 0;
                     if (nds_verbose_enabled && swept < 40) { swept++;
-                        NDS_LOG("SWEEP [%s] %ux%u wf=%u(%s) band_wf=%u dither=0x%x flags=0x%x -> %d strips %s cfa_skip=%d", plat->name, w, h,
-                                wf, nds_wf_name(wf, plat), (nds_strip_wf() ? nds_strip_wf() : nds_default_strip_wf(plat, wf)),
+                        const uint32_t bwf = nds_strip_wf() ? nds_strip_wf() : nds_default_strip_wf(plat, wf);
+                        NDS_LOG("SWEEP [%s] %ux%u wf=%u(%s) mode=%s band_wf=%u band_mode=%s dither=0x%x flags=0x%x -> %d strips %s cfa_skip=%d", plat->name, w, h,
+                                wf, nds_wf_name(wf, plat), md == UPD_FULL ? "FULL" : "PARTIAL",
+                                bwf, nds_band_mode(md, wf, bwf) == UPD_FULL ? "FULL" : "PARTIAL",
                                 nds_dither(u, plat), nds_rd32(u, plat->flags_off), nds_strips(), rtl ? "R->L" : "L->R",
                                 (plat->cfa_skip && nds_cfa_skip()) ? 1 : 0);
                     }
@@ -528,6 +546,7 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
                         env.wait_complete    = nds_wait_complete();
                         env.cfa_skip         = nds_cfa_skip();
                         env.strip_wf         = swf;
+                        env.strip_mode       = nds_band_mode(nds_rd32(u, OFF_UPDMODE), turn_wf, swf);
                         env.prewarm_ms       = nds_prewarm_ms();
                         env.idle_any_us      = nds_turn_idle_any_us;
                         env.ephemeral_marker = &nds_ephemeral_marker;
@@ -654,18 +673,21 @@ static int nds_init() {
     nds_log_firmware();
     nds_log_hwconfig();
     NDS_LOG("startup: auto-tuning -> band count by physical panel width (~0.35in per band; panel dpi=%d, "
-            "0=unknown, falls back to pixel width), glkw16 band waveform on colour panels", nds_panel_dpi());
+            "0=unknown, falls back to pixel width), %s", nds_panel_dpi(),
+            nds_crisp_bands() ? "crisp glkw16 bands on colour panels (nds_crisp_bands)"
+                              : "bands keep the turn's waveform and update mode");
     // The plugin normally loads with the Qt application already up (Qt scans imageformats
     // plugins on the main thread), so this usually succeeds right here; if not, the page-turn
     // hooks retry, and tap turns fall back to the legacy any-big-render behaviour until then.
     bool gf = nds_gesture_filter_install();
     const char *scfg = nds_global_config_get("nds_strips");
+    const char *mcfg = nds_global_config_get("nds_debug_strip_mode");
     NDS_LOG("startup: mode=%s strips=%s dir=%s delay=%s animate(swipe/tap/button)=%d/%d/%d gesture_filter=%d verbose=%d "
-            "| debug: strip_wf=%u(0=keep) wait=%s cfa_skip=%d force_bw=%d sweep_any_wf=%d",
+            "| debug: strip_wf=%u(0=keep) strip_mode=%s wait=%s cfa_skip=%d force_bw=%d sweep_any_wf=%d",
             nds_off() ? "off" : (nds_sweep_mode() ? "SWEEP" : "observe"), (scfg && *scfg) ? scfg : "auto(by panel)",
             nds_rtl() ? "R->L" : "L->R", (dcfg && *dcfg) ? dcfg : "auto(per-platform)",
             nds_animate_swipe(), nds_animate_tap(), nds_animate_button(), gf, nds_verbose_enabled,
-            nds_strip_wf(), nds_wait_complete() ? "complete" : "submission",
+            nds_strip_wf(), (mcfg && *mcfg) ? mcfg : "auto", nds_wait_complete() ? "complete" : "submission",
             nds_cfa_skip(), nds_force_bw(), nds_global_config_bool("nds_debug_sweep_any_waveform", false));
     return 0;
 }
@@ -715,7 +737,7 @@ static struct nh_dlsym NickelDissolveDlsym[] = {
     //libnickel 4.6.9960 * _ZN13TouchCheckBoxC1EP7QWidget
     { .name = "_ZN13TouchCheckBoxC1EP7QWidget", .out = nh_symoutptr(nds_touchcheckbox_ctor),
       .desc = "TouchCheckBox ctor (native Reading-settings checkbox)", .optional = true },
-    // Device colour-panel query, for the glkw16 band-waveform choice. Both optional AND independent:
+    // Device colour-panel query, for the nds_crisp_bands waveform. Both optional AND independent:
     // if EITHER is missing, nds_panel_is_color() reports mono and the sweep falls back to the reading
     // waveform. hasColorDisplay was introduced in firmware 4.38.21908 and is absent on anything older;
     // that absence is exactly the "no colour panel here" signal (colour hardware ships with 4.38+), so

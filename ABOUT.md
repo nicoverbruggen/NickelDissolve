@@ -7,19 +7,19 @@ display hardware in every supported Kobo e-reader, the roadmap, and build instru
 A [NickelHook](https://github.com/pgaskin/NickelHook) mod. The Kindle's smooth page-turn wipe is
 a native MediaTek hardware "swipe" the Kobo drivers don't expose, so NickelDissolve approximates
 it from userspace: it intercepts the single full-screen e-ink update Nickel issues per page turn
-and replaces it with a **sequence of partial updates over vertical strips, swept across the
+and replaces it with a **sequence of updates over vertical strips, swept across the
 screen**. The framebuffer already holds the new page, so each strip transitions that band from
 the old page to the new one; sweeping the bands reads as a directional wipe. It's a serial
-sequence of partial refreshes, so it's a **stepped** wipe, not a perfectly smooth hardware swipe.
+sequence of strip refreshes, so it's a **stepped** wipe, not a perfectly smooth hardware swipe.
 
 ## How it works
 
 Three hooks, all resolved by symbol name (so no per-firmware offsets):
 
 - **`ReadingView::goToNextPage` / `goToPrevPage`** (in `libnickel`): the single sink every sequential page turn funnels into — a tap (`tapGesture` → `nextPage`), a swipe, and a physical button (`nextPageWithTimer`) all reach it through the PLT. They **arm the sweep** and record the **true direction** (which of the two fired; a backward turn sweeps the opposite way). Because it's the common sink, direction is Nickel's own decision rather than inferred, and non-turn renders (menus, book-open) never reach it, so they never arm.
-- **`ioctl`** (in `libkobo`): when a turn is armed, the next full-screen e-ink update is the page render; in `sweep` mode it's replaced with **N swept partial-strip updates** (except colour pages on Kaleido panels, which are detected from the update's waveform and left to full-refresh normally). The band count and band waveform are tuned per device (see *Per-device defaults*): a mono panel's strips reuse the turn's own greyscale waveform (GLR16/REAGL, or the dark reading waveform in Dark Mode), while a Kaleido colour panel's strips use `glkw16`, a sharper Kaleido B&W mode, or its dark counterpart in Dark Mode. The **last strip reuses Nickel's update marker**, so its following `WAIT_FOR_UPDATE_COMPLETE` resolves and there's no hang; a fallback resubmits the original if that strip fails.
+- **`ioctl`** (in `libkobo`): when a turn is armed, the next full-screen e-ink update is the page render; in `sweep` mode it's replaced with **N swept strip updates** (except colour pages on Kaleido panels, which are detected from the update's waveform and left to full-refresh normally). On the MediaTek and i.MX interfaces each strip is Nickel's own update clipped to a column: same waveform (GLR16/REAGL, or the dark reading waveform in Dark Mode) and same update mode, so it cleans up ghosting the way a stock turn does. The band count is tuned per device (see *Per-device defaults*). The **last strip reuses Nickel's update marker**, so its following `WAIT_FOR_UPDATE_COMPLETE` resolves and there's no hang; a fallback resubmits the original if that strip fails.
 - **One driver per interface.** Each e-ink interface has its own source file: `driver_hwtcon.cc` (MediaTek), `driver_mxcfb.cc` (NXP i.MX, all three generations of its update struct) and `driver_sunxi.cc` (AllWinner). A driver is selected by the `ioctl` number, which encodes the size of its own argument, so a match also confirms the layout. `driver_common.h` holds only what all of them share and no logic: the descriptor the core needs, the update-struct offsets, and the environment struct a sweep is handed; the drivers share no logic, so they can diverge as more hardware is understood. They already have: the waveform ids collide between families (id 8 is `GCK16` on MediaTek but `DU4` on i.MX), which is exactly the kind of mistake separate files make hard to write. The AllWinner interface of the Elipsa and Sage does not share the flat update struct at all: its geometry sits behind a pointer and its flush mode is a separate word, which is why it is a driver rather than another row. Screen dimensions are read from the update itself (resolution-independent).
-- **Device identification, no model list.** The two per-device dials are derived, not looked up. **Band count** follows the panel's *physical* width, from its pixel size and the density Qt reports, so devices of the same physical size tune identically whatever their resolution, with nothing to maintain. The **colour-vs-mono** choice for the band waveform comes from `Device::getCurrentDevice()->hasColorDisplay()` in `libnickel`, resolved by symbol; if that symbol is ever missing the mod assumes mono. No firmware version, model id, or serial number is read from disk.
+- **Device identification, no model list.** The two per-device dials are derived, not looked up. **Band count** follows the panel's *physical* width, from its pixel size and the density Qt reports, so devices of the same physical size tune identically whatever their resolution, with nothing to maintain. The **colour-vs-mono** answer, used only by the opt-in `nds_crisp_bands`, comes from `Device::getCurrentDevice()->hasColorDisplay()` in `libnickel`, resolved by symbol; if that symbol is ever missing the mod assumes mono. No firmware version, model id, or serial number is read from disk.
 
 ## How e-ink refreshes work
 
@@ -60,13 +60,15 @@ User settings (also documented on-device in `.adds/nickel-dissolve/doc`):
 | `nds_animate_on_button` | 1 | `0` = physical page-turn button presses don't animate |
 | `nds_cold_skip_ms` | 0 (off) | when the panel has been idle this long (ms) it has powered down, and the first turn after would stutter while it wakes. Non-zero passes that one turn through as a normal refresh instead of animating it. Superseded by `nds_prewarm_ms` |
 | `nds_prewarm_ms` | 0 (off) | the better cold-wake handler: when the panel has been idle this long (ms), spend the wake on a 2-pixel sliver at the sweep's leading edge, so the stall is a hairline rather than a whole band, and the real bands then run warm |
+| `nds_crisp_bands` | 0 | **Kaleido colour panels:** `1` = the v0.6/v0.7 bands: raw id 8 in day mode, sent PARTIAL, and `GLKW16` in Dark Mode. Crisper by eye, but in day mode they ghost faster than a stock turn; see *Per-device defaults*. No-op on mono panels |
 
 Debug settings (`nds_debug_*`), for troubleshooting and experiments, not everyday use; the
 defaults are correct per device:
 
 | key | default | meaning |
 |---|---|---|
-| `nds_debug_strip_waveform` | 0 = per-device default | **0** uses the per-device band waveform (colour panels: `glkw16` in day mode, `GLKW16` in Dark Mode; else reuse the turn's own waveform; see below). Non-zero forces a raw, **platform-specific** id (hwtcon: 1=DU 3=GL16 4=GLR16 8=glkw16 9=GLKW16; mxcfb: REAGL=6 GC16=2; sunxi flush modes: 0x402=DU 0x420=flashless regional, the default, 0x404=GC16) |
+| `nds_debug_strip_waveform` | 0 = per-device default | **0** reuses the turn's own waveform (or the `nds_crisp_bands` choice; on sunxi, the flashless regional mode; see below). Non-zero forces a raw, **platform-specific** id (hwtcon: 1=DU 3=GL16 4=GLR16 8=GCK16 9=GLKW16; mxcfb: REAGL=6 GC16=2; sunxi flush modes: 0x402=DU 0x420=flashless regional, the default, 0x404=GC16). On hwtcon/mxcfb, a forced id that differs from the turn's goes out PARTIAL unless `nds_debug_strip_mode` says otherwise |
+| `nds_debug_strip_mode` | *(auto)* | **hwtcon/mxcfb:** update mode of the bands. **Unset** = the turn's own mode (FULL on hwtcon, PARTIAL on mxcfb) when the band keeps the turn's waveform, else PARTIAL. `partial` or `full` forces one for every band; `partial` is what v0.7 always did. Not used on sunxi, whose bands are set by their flush mode |
 | `nds_debug_wait` | `submission` | between strips wait for `submission` (fast) or `complete` (slower, more discrete) |
 | `nds_debug_cfa_skip` | 1 | **Kaleido colour panels:** set `HWTCON_FLAG_CFA_SKIP` on the swept strips (skips the per-region CFA colour pass whose boundaries seam). Correct because only B&W reading turns are ever swept; no-op on mono/i.MX |
 | `nds_debug_force_bw` | 0 | **Kaleido colour panels:** `1` = force the **whole device** to greyscale by OR-ing `HWTCON_FLAG_CFA_SKIP` into *every* hwtcon update (menus, home, covers, reading). A full-B&W / accessibility switch, independent of the animation; also a quick way to confirm the panel's colour pipeline is the variable. No-op on mono/i.MX |
@@ -102,16 +104,17 @@ Pixel width is not a usable substitute. Both tuned devices are 300 dpi, so pixel
 
 The Nia and the Clara are the clearest case for the rule: very different pixel counts, nearly identical physical width, so they get the same number of bands. The Aura ONE and the Elipsa are the mirror image, sharing a resolution at different densities: the Elipsa is physically much wider, and only the density tells them apart.
 
-**Band waveform — by panel type, and day vs Dark Mode.** A Kaleido *colour* panel renders crisper, slightly faster B&W bands with `glkw16` (a Kaleido B&W-optimised waveform) in the reader's day mode. In Dark Mode the turn itself is the dark reading waveform `GLKW16`, and the bands follow it so they stay sharp and don't ghost. Mono panels reuse the turn's own greyscale waveform in either mode. The colour-vs-mono answer comes from `Device::hasColorDisplay()` (see *How it works*):
+**Band waveform and update mode — the turn's own.** On hwtcon and mxcfb each band goes out with the waveform and update mode of the page turn it replaces, so it's Nickel's own refresh clipped to a column. On hwtcon that's `GLR16` (REAGL) in day mode and `GLKW16` in Dark Mode, both sent **FULL**: MTK pairs its REAGL modes with FULL, and Nickel, FBInk and KOReader all do. A FULL update drives every pixel in the region, including the ones whose value didn't change, and REAGL uses that to clear the faint edges the previous page leaves. A PARTIAL update drives only the pixels that changed. v0.6 and v0.7 sent every band PARTIAL, so those edges stayed on the glass and built up turn after turn: a Libra Colour ghosted noticeably faster with the animation on than with stock turns. On mxcfb the turn is PARTIAL already, so nothing changed there.
 
-| Panel | Example devices | Band waveform, day | Band waveform, Dark Mode |
+| Panel | Example devices | Bands, day | Bands, Dark Mode |
 |---|---|---|---|
-| Kaleido colour (hwtcon) | Libra Colour, Clara Colour | `glkw16` (raw id 8) | `GLKW16` (raw id 9) |
-| mono (hwtcon) | Clara BW | reuse the turn's `GLR16` | reuse the turn's `GLKW16` |
-| mono (mxcfb) | Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra H2O | reuse the turn's `REAGL` | reuse the turn's waveform |
+| Kaleido colour (hwtcon) | Libra Colour, Clara Colour | the turn's `GLR16`, FULL | the turn's `GLKW16`, FULL |
+| … with `nds_crisp_bands:1` | | raw id 8, PARTIAL | the turn's `GLKW16`, FULL |
+| mono (hwtcon) | Clara BW | the turn's `GLR16`, FULL | the turn's `GLKW16`, FULL |
+| mono (mxcfb) | Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra H2O | the turn's `REAGL`, PARTIAL | the turn's waveform, PARTIAL |
 | mono (sunxi) | Elipsa, Sage | `0x420`, a flashless regional mode | same |
 
-The day-mode `glkw16` is the raw *kernel* EPD id `8` the mod writes into the bands. libkobo's `KoboScreenMTK` numbers waveforms differently (it calls id 8 `GCK16` and glkw16 `9`), so the kernel id and the libkobo name can look inconsistent; the kernel is the authority for what actually runs, and id 8 was confirmed by eye to be the sharp Kaleido B&W mode on the Libra Colour and Clara Colour. In Dark Mode the mod instead writes kernel id `9` (`GLKW16`), matching the dark reading waveform the turn already uses; drawing the bands with the day id there ghosts badly, confirmed on a Clara Colour. On a mono panel the strips reuse the turn's own waveform, which keeps every band a full-quality render and matches whatever the panel supports.
+`nds_crisp_bands:1` brings back the v0.6/v0.7 colour-panel bands, which were picked by eye as crisper and a touch faster. The day band is the raw *kernel* EPD id `8`, called `glkw16` in earlier versions of these docs. The kernel's own hwtcon header (as carried by FBInk's `mtk-kobo.h`) and libkobo's `KoboScreenMTK` both name id 8 `GCK16`, the Dark Mode flash (see *Colour devices (Kaleido)* under *Device support*). Being a flashing-class waveform, it stays PARTIAL, since sending it FULL would blink every band; PARTIAL is also why these bands ghost faster than a stock turn. In Dark Mode they use id `9` (`GLKW16`), because id 8 ghosts badly there (confirmed on a Clara Colour); that is the turn's own waveform, so those bands go out FULL like the default ones. The colour-vs-mono answer comes from `Device::hasColorDisplay()` (see *How it works*).
 
 **Inter-strip delay — by platform.** The three e-ink platforms pace themselves differently:
 

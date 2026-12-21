@@ -4,7 +4,7 @@ All notable, user-visible changes to NickelDissolve. Release notes are generated
 
 ## v0.8
 
-Many more Kobos can run the animation. Nothing about the animation itself changed on the devices that already had it.
+Many more Kobos can run the animation, and on the MediaTek devices (Clara BW, Clara Colour, Libra Colour) it no longer builds up ghosting.
 
 ### Added
 
@@ -17,9 +17,12 @@ Many more Kobos can run the animation. Nothing about the animation itself change
 
 - **The number of bands now follows the physical size of the screen rather than its pixel count.** Two screens with the same number of pixels can be very different sizes, and the old rule couldn't tell them apart. The number of bands is still capped at 12, which is where the old rule topped out, so no device gets more bands than was previously possible. Almost every device keeps exactly the number of bands it had; the one exception is the **Aura H2O Edition 2 v2**, which goes from 10 to 12 because its screen is physically wider than its pixel count suggests.
 - The Reading settings entry now reflects what the mod actually drives on your device rather than which model it is, so a newly supported device no longer reports itself as unsupported.
+- Colour (Kaleido) devices no longer draw the bands with the "crisp" waveform introduced in v0.6, because that waveform only works in the lighter refresh mode described under *Fixed*. Set `nds_crisp_bands:1` to get it back.
+- New debug key `nds_debug_strip_mode` (`partial`/`full`) to force the bands' update mode for experiments.
 
 ### Fixed
 
+- **The animation no longer builds up ghosting faster than a normal page turn.** On the Clara BW, Clara Colour and Libra Colour each band used to be redrawn in a lighter refresh mode than Kobo's own page turn. That mode only touches the pixels that change, which skips the clean-up that normally clears the faint outline of the previous page, so the outline built up after a few turns, most visibly on the Libra Colour. Every band now uses exactly the waveform and refresh mode Kobo picked for the page. Confirmed on a Libra Colour.
 - With logging turned on, a device the mod doesn't drive used to record nothing beyond the startup block, which was indistinguishable from the mod not seeing anything. It now records what it saw.
 
 ## v0.7

@@ -29,7 +29,7 @@ enum { UPD_PARTIAL = 0, UPD_FULL = 1 };
 // What the core needs to know about whichever interface a device turned out to have.
 struct nds_platform {
     const char   *name;
-    unsigned long send;        // *_SEND_UPDATE (intercept + reissue partial strips)
+    unsigned long send;        // *_SEND_UPDATE (intercept + reissue as strips)
     unsigned long wait_sub;    // *_WAIT_FOR_UPDATE_SUBMISSION (0 = this interface has none)
     unsigned long wait_cmpl;   // *_WAIT_FOR_UPDATE_COMPLETE
     uint32_t      size;        // bytes to copy when reissuing an update
@@ -52,6 +52,7 @@ struct nds_sweep_env {
     bool      wait_complete;      // wait for each strip to settle rather than merely be queued
     bool      cfa_skip;           // honoured by hwtcon only
     uint32_t  strip_wf;           // 0 = keep the turn's own waveform
+    uint32_t  strip_mode;         // update_mode for the strips (UPD_PARTIAL / UPD_FULL)
     int       prewarm_ms;         // cold-wake lead-in threshold; 0 = disabled
     uint64_t  idle_any_us;        // idle since the previous e-ink update of any kind
     uint32_t *ephemeral_marker;   // in/out: markers for non-final strips, advanced by `bands`

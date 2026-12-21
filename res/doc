@@ -5,10 +5,10 @@ across the screen instead of a single flat refresh.
 
 The Kindle's smooth wipe is a native MediaTek hardware "swipe" the Kobo's hwtcon driver doesn't
 have. This mod approximates it from userspace: it intercepts the one full-screen e-ink update
-Nickel issues per page turn and replaces it with a sequence of partial updates over vertical
-strips, swept across the screen. Each strip transitions from the old page to the new one, so the
-sweep reads as a directional wipe. It's a stepped wipe (the driver serialises rapid partials),
-not the perfectly smooth hardware swipe, but with greyscale strips it reads well.
+Nickel issues per page turn and replaces it with a sequence of updates over vertical strips,
+swept across the screen. Each strip is the page turn's own refresh clipped to a column, so the
+sweep reads as a directional wipe. It's a stepped wipe (the driver serialises the strips), not
+the perfectly smooth hardware swipe, but with greyscale strips it reads well.
 
 ## Device support
 
@@ -46,6 +46,7 @@ override. Delete the file to go back to the defaults. Changes take effect on reb
 | `nds_animate_on_swipe` | `1` | `0` = swipe turns change instantly instead of animating |
 | `nds_animate_on_tap` | `1` | `0` = tap turns change instantly instead of animating |
 | `nds_animate_on_button` | `1` | `0` = page-turn button presses change instantly instead of animating |
+| `nds_crisp_bands` | `0` | colour devices: `1` = the older, crisper bands from v0.6/v0.7; they ghost faster than a normal page turn |
 | `nds_log` | `0` | `1` = write verbose page-turn traces to the log (for troubleshooting) |
 
 Example (slow the wipe down and make taps turn instantly, a classic Kindle-like split):
