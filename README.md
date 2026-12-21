@@ -32,7 +32,7 @@ The mod checks how Kobo updates the screen. The Reading settings show a plain sw
 
 ## Settings
 
-Open **Settings → Reading → Page Appearance** and look for **Page turn animations**. In normal use the switch takes effect on the next turn and saves the setting for future restarts. If the switch is missing, use the configuration file.
+Open **Settings → Reading → Page Appearance** and look for **Page turn animations**. In normal use the switch takes effect on the next turn. If the mod cannot save the change, it keeps your existing settings file and logs the error. The switch setting then lasts only until you restart. If the switch is missing, use the configuration file.
 
 Connect over USB and open `KOBOeReader/.adds/nickel-dissolve/`. The `doc` file lists the settings. Edit the plain-text file `config` or create it without a file extension. Use one setting per line. Replace an existing line for the same key because the first value wins.
 

@@ -138,54 +138,82 @@ static void nds_copy_common_style(QWidget *dst, const QWidget *src) {
     if (!ss.isEmpty()) dst->setStyleSheet(ss);
 }
 
-// Persist the master on/off to the config file's nds_mode key, preserving every other key. Read the
-// existing lines, drop any nds_mode line, append the new one, write to a sibling and rename.
-static void nds_settings_persist_mode(bool on) {
-    mkdir(NDS_CONFIG_DIR, 0755);
-
-    // Slurp existing config lines, skipping any that set nds_mode.
-    char *kept = nullptr;
-    size_t kept_len = 0, kept_cap = 0;
-    FILE *src = fopen(NDS_CONFIG_DIR "/config", "r");
-    if (src) {
-        char *line = nullptr; size_t lsz = 0; ssize_t n;
-        while ((n = getline(&line, &lsz, src)) != -1) {
-            const char *p = line;
-            while (*p == ' ' || *p == '\t') p++;
-            if (!strncmp(p, "nds_mode", 8) && (p[8] == ':' || p[8] == ' ' || p[8] == '\t'))
-                continue;                                   // drop the old mode line
-            if (kept_len + (size_t)n + 1 > kept_cap) {
-                kept_cap = (kept_len + (size_t)n + 1) * 2 + 256;
-                char *grow = (char *)realloc(kept, kept_cap);
-                if (!grow) { free(kept); kept = nullptr; break; }
-                kept = grow;
-            }
-            if (kept) { memcpy(kept + kept_len, line, (size_t)n); kept_len += (size_t)n; kept[kept_len] = '\0'; }
+// The parser uses the first occurrence of a key. Remove every old mode setting,
+// keeping any trailing comment on its own line. Return zero or an errno value.
+static int nds_copy_other_settings(FILE *src, FILE *dst) {
+    char *line = nullptr;
+    size_t capacity = 0;
+    bool needs_newline = false;
+    int error = 0;
+    for (;;) {
+        errno = 0;
+        const ssize_t n = getline(&line, &capacity, src);
+        if (n < 0) {
+            // getline can fail to allocate a buffer without setting the stream error flag.
+            if (!feof(src) || ferror(src) || errno) error = errno ? errno : EIO;
+            break;
         }
-        free(line);
-        fclose(src);
+        const char *keep = line;
+        const char *p = line;
+        while (isspace((unsigned char)*p)) ++p;
+        if (!strncmp(p, "nds_mode", 8)) {
+            p += 8;
+            while (isspace((unsigned char)*p)) ++p;
+            if (*p == ':') {
+                keep = strchr(p, '#');
+                if (!keep) continue;
+            }
+        }
+        const size_t len = (size_t)n - (size_t)(keep - line);
+        if (fwrite(keep, 1, len, dst) != len) {
+            error = errno ? errno : EIO;
+            break;
+        }
+        needs_newline = line[n - 1] != '\n';
     }
+    free(line);
+    if (!error && needs_newline && fputc('\n', dst) == EOF) error = errno ? errno : EIO;
+    return error;
+}
 
-    char tmp[1024];
-    int tn = snprintf(tmp, sizeof(tmp), NDS_CONFIG_DIR "/config.tmp.%ld", (long)getpid());
-    if (tn < 0 || (size_t)tn >= sizeof(tmp)) { free(kept); return; }
-    FILE *dst = fopen(tmp, "w");
-    if (!dst) { free(kept); return; }
-    if (kept && kept_len) {
-        fwrite(kept, 1, kept_len, dst);
-        if (kept_len && kept[kept_len - 1] != '\n') fputc('\n', dst);
+// Only replace the config once the entire input and the new sibling file have
+// both closed successfully. Keep the first error while cleaning up.
+static int nds_settings_persist_mode(bool on) {
+    if (mkdir(NDS_CONFIG_DIR, 0755) != 0 && errno != EEXIST) return errno;
+    const char *path = NDS_CONFIG_DIR "/config";
+    FILE *src = fopen(path, "r");
+    if (!src && errno != ENOENT) return errno;
+
+    char tmp[] = NDS_CONFIG_DIR "/config.tmp.XXXXXX";
+    const int fd = mkstemp(tmp);
+    FILE *dst = fd < 0 ? nullptr : fdopen(fd, "w");
+    int error = dst ? 0 : (errno ? errno : EIO);
+    if (src) {
+        if (dst) error = nds_copy_other_settings(src, dst);
+        if (fclose(src) != 0 && !error) error = errno ? errno : EIO;
     }
-    fprintf(dst, "nds_mode:%s\n", on ? "sweep" : "off");
-    bool ok = fflush(dst) == 0 && fsync(fileno(dst)) == 0;
-    if (fclose(dst) != 0) ok = false;
-    free(kept);
-    if (ok) rename(tmp, NDS_CONFIG_DIR "/config"); else unlink(tmp);
+    if (dst) {
+        if (!error && (fprintf(dst, "nds_mode:%s\n", on ? "sweep" : "off") < 0 ||
+                       fflush(dst) != 0 || ferror(dst) || fsync(fd) != 0))
+            error = errno ? errno : EIO;
+        if (fclose(dst) != 0 && !error) error = errno ? errno : EIO;
+    } else if (fd >= 0) {
+        close(fd);
+    }
+    if (!error && rename(tmp, path) != 0) error = errno ? errno : EIO;
+    if (error && fd >= 0 && unlink(tmp) != 0)
+        NDS_LOG("settings: could not remove temporary config (%s)", strerror(errno));
+    return error;
 }
 
 void NdsBridge::onAnimationToggled(bool on) {
     nds_runtime_animate = on ? 1 : 0;     // takes effect on the very next page turn, no reboot
-    nds_settings_persist_mode(on);        // and survives a reboot
-    NDS_LOG("settings: page-turn animations toggled %s", on ? "on" : "off");
+    const int error = nds_settings_persist_mode(on);
+    if (error)
+        NDS_LOG("settings: could not save nds_mode (%d: %s), %s for this session only",
+                error, strerror(error), on ? "on" : "off");
+    else
+        NDS_LOG("settings: page-turn animations toggled %s", on ? "on" : "off");
 }
 
 // Build a divider that matches the native row separators. Each native separator is a plain QWidget

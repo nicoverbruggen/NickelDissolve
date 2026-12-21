@@ -14,7 +14,9 @@ Some turns still use the normal refresh. On a colour reader, Kobo can refresh te
 
 Animation is on by default. Look for "Page turn animations" in Settings > Reading > Page Appearance. If you see a warning and the animation looks wrong, turn it off. "Unsupported" means the mod has not detected a display interface it can animate.
 
-The switch saves the mode in a plain-text file named config in this folder. You can also create or edit that file yourself. It has no extension. Use one key:value per line, with each key listed only once. The first value wins. Lines starting with # are comments.
+The switch saves the mode in a plain-text file named config in this folder. If the save fails, the original file stays in place. The change lasts until you restart. Check nickel-dissolve.log for the error.
+
+You can also create or edit config yourself. It has no extension. Use one key:value per line, with each key listed only once. The first value wins. Lines starting with # are comments.
 
 After editing the file, safely eject the Kobo and restart. To restore all defaults, delete only config and restart.
 

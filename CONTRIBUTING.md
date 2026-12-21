@@ -39,6 +39,8 @@ The archive includes no `config`. An upgrade leaves that file in place. Follow t
 
 A virtual reader can check startup, settings, file handling and the requests the mod makes. Check visible timing, colour, ghosting and behaviour after idle on a physical reader.
 
+For settings changes, use a disposable `config` with comments, unrelated keys and duplicate `nds_mode` entries. Check that the switch leaves one mode entry and keeps the other settings and comments. Simulate a read or write failure and check that the original file stays byte-for-byte identical, the log reports `could not save nds_mode` and the switch still works for the current session.
+
 ### Startup and removal
 
 NickelHook temporarily renames the library with a `.failsafe` suffix during startup. After successful initialisation it schedules restoration of the original name after three seconds. If Nickel exits before restoration, the plugin may stay disabled on the next launch. This mechanism does not run the uninstall routine.

@@ -110,7 +110,7 @@ The mod reads `.adds/nickel-dissolve/config` once at startup. No file is require
 | `nds_cold_skip_ms` | 0 | On HWTCON and MXCFB, skip the sweep after an idle gap of at least this many milliseconds. Zero disables it. |
 | `nds_prewarm_ms` | 0 | On HWTCON and MXCFB, send a two-pixel strip at the leading edge after this idle gap in milliseconds. HWTCON also waits for its submission. Any positive value disables `nds_cold_skip_ms`. |
 
-The Reading settings switch changes the running on/off flag and tries to save `nds_mode:sweep` or `nds_mode:off`. In `observe` the switch can appear checked even though no animation runs. If you started in `observe`, reboot after changing the mode to resume animation.
+The Reading settings switch changes the running on/off flag and tries to save `nds_mode:sweep` or `nds_mode:off`. It copies the other settings and comments to a temporary file in the same folder and appends the new mode. If reading or saving fails, the mod keeps the original file and logs the error. In `observe` the switch can appear checked even though no animation runs. If you started in `observe`, reboot after saving the mode to resume animation.
 
 ### Per-device defaults
 
