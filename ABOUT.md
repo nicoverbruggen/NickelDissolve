@@ -149,17 +149,17 @@ These are firmware package families and board identifiers. The first group uses 
 | `kobo5` | Aura, Aura H2O | MX50, E606F0B, E606G0 | Legacy MXCFB, trace only |
 | `kobo6` | Glo HD, Touch 2.0, Aura ONE, Aura Edition 2 v1, Aura H2O Edition 2 v1 | MX6SL, E60Q90, E70Q00, E60QL0, E60QM0A/B | Legacy MXCFB, trace only |
 | `kobo7` | Clara HD, Aura Edition 2 v2, Aura H2O Edition 2 v2, Libra H2O, Forma, Nia | MX6SLL, E60K00, E60QL0, E60QM0, E70K00, E80K00. Nia uses MX6ULL, E60U20 | MXCFB, best effort |
-| `kobo8` | Elipsa, Sage | B300, EA0P10 A, E80P00 A/C/D | Allwinner, best effort |
+| `kobo8` | Original Elipsa, Sage | B300, EA0P10 A, E80P00 A/C/D | Allwinner, best effort |
 | `kobo9` | Libra 2 | MX6SLL, E70K10 | MXCFB, best effort |
 | `kobo10` | Clara 2E | MX6SLL, E60K20 | MXCFB, best effort |
-| `kobo11` | Elipsa 2E | MT8113T, EA0T00 A | HWTCON, best effort |
+| `kobo11` | Elipsa 2E | MT8113T, EA0T00 A | HWTCON, supported |
 | `kobo12` | Clara BW, Clara Colour | MT8113T, E60T00 D/E, CFA OFF or ON | HWTCON, supported |
 | `kobo13` | Libra Colour | MT8113T, E70T00 A/C | HWTCON, supported |
 | `kobo14` | Clara BW (TPV) | MT8113T, E60V00 D, OFF | HWTCON, supported model, different kernel |
 
 The Clara BW and Clara Colour share a package on `kobo12`. Its kernel payload also appears in `kobo13`. The TPV Clara BW has its own payload. The Libra 2 package has one E70K10 kernel and several device trees. Board names alone do not identify the fitted power controller or explain differences in page turns.
 
-The mod selects its code by the observed request number. The Reading settings row shows a plain switch for HWTCON, including the Elipsa 2E, even though that model is best effort. It adds a caution for the 72-byte MXCFB and Allwinner interfaces. A legacy or undetected interface can show as unsupported. A missing hook can affect one direction or feature independently. The row does not certify that the animation works on this reader.
+The mod selects its code by the observed request number. The officially supported Clara BW, Clara Colour, Libra Colour and Elipsa 2E share the HWTCON display interface. The Reading settings row shows a plain switch for HWTCON. It adds a caution for the 72-byte MXCFB and Allwinner interfaces. A legacy or undetected interface can show as unsupported. A missing hook can affect one direction or feature independently. The row does not certify that the animation works on this reader.
 
 ### Update interfaces
 

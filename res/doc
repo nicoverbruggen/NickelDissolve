@@ -4,9 +4,9 @@ The new page appears in vertical bands. By default the next page sweeps from rig
 
 ## Device support
 
-NickelDissolve targets Kobo 4.x firmware with Qt 5. Official support covers the Clara BW, Clara Colour and Libra Colour.
+NickelDissolve targets Kobo 4.x firmware with Qt 5. Official support covers the Clara BW, Clara Colour, Libra Colour and Elipsa 2E.
 
-Support is best effort on the Elipsa 2E, Elipsa, Sage, Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2 and Aura H2O Edition 2 v2. Release builds skip the animation on older or unrecognised display interfaces.
+Support is best effort on the original Elipsa, Sage, Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2 and Aura H2O Edition 2 v2. Release builds skip the animation on older or unrecognised display interfaces.
 
 Some turns still use the normal refresh. On a colour reader, Kobo can refresh text and pictures separately. Part of a page with colour content can still animate. In Dark Mode even the whole page can animate.
 

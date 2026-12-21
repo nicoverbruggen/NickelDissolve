@@ -6,7 +6,8 @@ All notable, user-visible changes to NickelDissolve. Release notes are generated
 
 ### Added
 
-- The Kobo Elipsa and Sage have best-effort animation support again. The mod uses Allwinner's regional display updates and waits for each band before sending the next.
+- The Kobo Elipsa 2E joins the Clara BW, Clara Colour and Libra Colour as an officially supported model.
+- The original Kobo Elipsa and Sage have best-effort animation support again. The mod uses Allwinner's regional display updates and waits for each band before sending the next.
 - Verbose logs can identify older i.MX display interfaces on devices such as the Glo HD, Touch 2.0, Aura ONE and first revisions of the Edition 2 models. Release builds leave animation off on these interfaces.
 
 ### Changed

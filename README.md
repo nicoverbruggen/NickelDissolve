@@ -3,7 +3,7 @@
 NickelDissolve adds a Kindle-style page-turn animation to Kobo's built-in reader. The new page appears in a series of vertical bands. See the [short demo on a Clara BW](https://www.youtube.com/shorts/viUPrkyF2Yg).
 
 > [!IMPORTANT]
-> This mod is for **Kobo firmware 4.x**. Official support covers the **Clara BW, Clara Colour and Libra Colour**. Check [device support](#which-devices-work) before installing. Back up your Kobo first.
+> This mod is for **Kobo firmware 4.x**. Official support covers the **Clara BW, Clara Colour, Libra Colour and Elipsa 2E**. Check [device support](#which-devices-work) before installing. Back up your Kobo first.
 
 ## What it does
 
@@ -17,11 +17,11 @@ NickelDissolve targets Kobo's 4.x firmware with Qt 5. The minimum compatible 4.x
 
 | Support in release builds | Kobo models |
 |---|---|
-| Official | Clara BW, Clara Colour, Libra Colour |
-| Best effort | Elipsa 2E, Elipsa, Sage, Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2, Aura H2O Edition 2 v2 |
+| Official | Clara BW, Clara Colour, Libra Colour, Elipsa 2E |
+| Best effort | Original Elipsa, Sage, Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2, Aura H2O Edition 2 v2 |
 | No animation on the older display interfaces | Glo HD, Touch 2.0, Aura ONE, Aura Edition 2 v1, Aura H2O Edition 2 v1, Aura, Aura H2O, Touch, Glo, Mini, Aura HD |
 
-The mod checks how Kobo updates the screen. If it does not recognise the display interface, it skips the animation. The Reading settings can show a warning or **Unsupported**. The Elipsa 2E can show a plain switch because it shares the display interface of the officially supported models.
+The mod checks how Kobo updates the screen. The Reading settings show a plain switch on officially supported devices and a warning on best-effort devices. If the mod does not recognise the display interface, it skips the animation and can show **Unsupported**.
 
 ## Install
 
