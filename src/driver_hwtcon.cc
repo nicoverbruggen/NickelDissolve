@@ -34,7 +34,7 @@ bool nds_hwtcon_wf_sweepable(uint32_t wf) {
 const char *nds_hwtcon_wf_name(uint32_t wf) {
     switch (wf) {
         case 0: return "INIT"; case WF_DU: return "DU"; case WF_GC16: return "GC16";
-        case WF_GL16: return "GL16"; case WF_GLR16: return "GLR16"; case 6: return "REAGL";
+        case WF_GL16: return "GL16"; case WF_GLR16: return "GLR16"; case WF_A2: return "A2";
         case WF_GCK16: return "GCK16"; case WF_GLKW16: return "GLKW16"; case WF_GCC16: return "GCC16";
         case WF_GLRC16: return "GLRC16"; case 257: return "AUTO"; default: return "?";
     }

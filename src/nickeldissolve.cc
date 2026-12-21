@@ -189,8 +189,7 @@ static bool nds_verbose_compute() {
 // to maintain. Config keys (nds_strips, nds_debug_strip_waveform) still win over both.
 //   * Band count follows the panel's PHYSICAL width, so a band covers about the same distance on
 //     every screen whatever its resolution (see nds_strips_for_width), capped at NDS_MAX_AUTO_STRIPS.
-//   * The band waveform is glkw16 (a Kaleido B&W-optimised mode, crisper bands) on colour panels,
-//     decided by Device::getCurrentDevice()->hasColorDisplay(); mono panels keep their reading wf.
+//   * HWTCON colour panels use a separate strip waveform policy (nds_default_strip_wf).
 static uint32_t nds_panel_max_dim = 0;   // longest panel edge seen so far (px); 0 until the first update
 // Band count scales so a band covers a similar PHYSICAL width on every device, which is what makes the
 // wipe read at the same pace regardless of screen size. The two tuned devices set the constant: a
@@ -269,9 +268,7 @@ static int nds_default_strips() {
     // about three quarters of it; that approximation reproduces 10 and 12 for the two tuned devices.
     return nds_strips_for_width(nds_panel_max_dim * 3u / 4u, NDS_BAND_MILS);
 }
-// Device colour-panel query, via libnickel symbols resolved in NickelDissolveDlsym. Cached (the panel
-// can't change at runtime). Defaults to mono (no glkw16) if the symbols are missing on an unfamiliar
-// firmware, which is the safe choice since glkw16 is only correct on a Kaleido colour panel.
+// Cache the panel type. If either optional symbol is unavailable, keep the input waveform.
 static void *(*real_getCurrentDevice)() = nullptr;
 static bool  (*real_hasColorDisplay)(void *self) = nullptr;
 static bool nds_panel_is_color() {
@@ -282,16 +279,12 @@ static bool nds_panel_is_color() {
     }
     return cached == 1;
 }
-// Band waveform when nds_debug_strip_waveform is unset. On a colour Kaleido panel the crisp band mode
-// is kernel EPD id 8 while the reader is in day mode (turn GLR16); in dark mode the turn is GLKW16 and
-// id 8 ghosts, so the bands must use GLKW16 to match the dark reading waveform. cfa_field gates this to
-// the hwtcon/Kaleido interface, since those ids name other modes on mxcfb. On mono hwtcon and i.MX the
-// default is 0: reuse the turn's own waveform, which is already the right day/dark mode.
-// Literal ids: the WF_* macros are defined further down; 8 = day band, 9 = GLKW16 dark band.
+// On colour HWTCON panels the mod keeps GLKW16 for dark turns and requests GCK16
+// for other eligible turns. This is the mod's policy, independent of Nickel's theme.
 static uint32_t nds_default_strip_wf(const struct nds_platform *plat, uint32_t turn_wf) {
     if (plat->cfa_field && nds_panel_is_color())
-        return (turn_wf == 9u) ? 9u : 8u;   // dark turn (GLKW16) gets the dark band; else the day band
-    return plat->def_strip_wf;              // mono hwtcon / i.MX: 0 = reuse the turn's own waveform
+        return (turn_wf == WF_GLKW16) ? WF_GLKW16 : WF_GCK16;
+    return plat->def_strip_wf;  // 0 keeps the input waveform
 }
 static int  nds_strips()      { const char *v = nds_global_config_get("nds_strips"); int n = (v && *v) ? atoi(v) : nds_default_strips(); if (n < 2) n = 2; if (n > 32) n = 32; return n; }
 // Cold-controller mitigation (default off): when the EPD has been idle long enough to power down,
@@ -328,8 +321,7 @@ static bool nds_cfa_skip()    { return nds_global_config_bool("nds_debug_cfa_ski
 // home, covers, reading), so the panel's colour pass is skipped everywhere. A debugging /
 // full-B&W-mode switch, independent of the animation. No-op on mono/i.MX. See nds_force_bw use.
 static bool nds_force_bw()    { return nds_global_config_bool("nds_debug_force_bw", false); }
-// 0 = keep the turn's own waveform (platform-agnostic default); >0 = force a raw waveform id
-// (PLATFORM-SPECIFIC: e.g. GLR16 is 4 on hwtcon but 6 on mxcfb; use with care).
+// 0 selects the automatic policy. Positive values are driver-specific raw IDs.
 static uint32_t nds_strip_wf() { const char *v = nds_global_config_get("nds_debug_strip_waveform"); if (!v || !*v) return 0; int w = atoi(v); return w > 0 ? (uint32_t)w : 0; }
 
 // ---- per-gesture gating -------------------------------------------------------------------
@@ -653,14 +645,14 @@ static int nds_init() {
     nds_log_firmware();
     nds_log_hwconfig();
     NDS_LOG("startup: auto-tuning -> band count by physical panel width (~0.35in per band; panel dpi=%d, "
-            "0=unknown, falls back to pixel width), glkw16 band waveform on colour panels", nds_panel_dpi());
+            "0=unknown, falls back to pixel width), colour HWTCON defaults: GCK16(8), GLKW16(9) for GLKW16 turns", nds_panel_dpi());
     // The plugin normally loads with the Qt application already up (Qt scans imageformats
     // plugins on the main thread), so this usually succeeds right here; if not, the page-turn
     // hooks retry, and tap turns fall back to the legacy any-big-render behaviour until then.
     bool gf = nds_gesture_filter_install();
     const char *scfg = nds_global_config_get("nds_strips");
     NDS_LOG("startup: mode=%s strips=%s dir=%s delay=%s animate(swipe/tap/button)=%d/%d/%d gesture_filter=%d verbose=%d "
-            "| debug: strip_wf=%u(0=keep) wait=%s cfa_skip=%d force_bw=%d sweep_any_wf=%d",
+            "| debug: strip_wf=%u(0=auto) wait=%s cfa_skip=%d force_bw=%d sweep_any_wf=%d",
             nds_off() ? "off" : (nds_sweep_mode() ? "SWEEP" : "observe"), (scfg && *scfg) ? scfg : "auto(by panel)",
             nds_rtl() ? "R->L" : "L->R", (dcfg && *dcfg) ? dcfg : "auto(per-platform)",
             nds_animate_swipe(), nds_animate_tap(), nds_animate_button(), gf, nds_verbose_enabled,
@@ -714,12 +706,7 @@ static struct nh_dlsym NickelDissolveDlsym[] = {
     //libnickel 4.6.9960 * _ZN13TouchCheckBoxC1EP7QWidget
     { .name = "_ZN13TouchCheckBoxC1EP7QWidget", .out = nh_symoutptr(nds_touchcheckbox_ctor),
       .desc = "TouchCheckBox ctor (native Reading-settings checkbox)", .optional = true },
-    // Device colour-panel query, for the glkw16 band-waveform choice. Both optional AND independent:
-    // if EITHER is missing, nds_panel_is_color() reports mono and the sweep falls back to the reading
-    // waveform. hasColorDisplay was introduced in firmware 4.38.21908 and is absent on anything older;
-    // that absence is exactly the "no colour panel here" signal (colour hardware ships with 4.38+), so
-    // the .optional lookup is the device gate, with no firmware-version check needed. Pre-4.38 / mono
-    // devices simply reuse GLR16, which is what they want anyway.
+    // Both lookups must succeed before the HWTCON colour policy can apply.
     //libnickel 4.6.9960 * _ZN6Device16getCurrentDeviceEv
     { .name = "_ZN6Device16getCurrentDeviceEv", .out = nh_symoutptr(real_getCurrentDevice),
       .desc = "Device::getCurrentDevice (the active device singleton)", .optional = true },
