@@ -22,13 +22,16 @@ The script runs `git describe --tags --always --dirty` on the host and passes th
 
 ## Package and device checks
 
-Run `tar -tvzf KoboRoot.tgz`. The default archive contains these three files.
+Run `tar -tvzf KoboRoot.tgz`. The default archive contains these four files.
 
 | Path on the Kobo | Purpose |
 |---|---|
 | `/usr/local/Kobo/imageformats/libnickeldissolve.so` | ARM Qt 5 plugin |
 | `/mnt/onboard/.adds/nickel-dissolve/doc` | Settings and troubleshooting guide |
+| `/mnt/onboard/.adds/nickel-dissolve/mod.manifest` | NickelModManager metadata for the packaged library |
 | `/mnt/onboard/.adds/nickel-dissolve/uninstall` | Keep this marker installed unless removing the mod. |
+
+The build generates [the manifest](https://github.com/nicoverbruggen/NickelModManager/blob/develop/docs/mod-manifest.md) after stripping the library. Release builds use the release tag as the version. Check that the manifest's `sha256` matches the extracted library and that NickelModManager shows the expected version after a fresh install and an upgrade.
 
 The archive includes no `config`. An upgrade leaves that file in place. Follow the [installation instructions](README.md#install). Use the same book, pages, firmware and display settings for a comparison.
 
@@ -45,7 +48,7 @@ For settings changes, use a disposable `config` with comments, unrelated keys an
 
 NickelHook temporarily renames the library with a `.failsafe` suffix during startup. After successful initialisation it schedules restoration of the original name after three seconds. If Nickel exits before restoration, the plugin may stay disabled on the next launch. This mechanism does not run the uninstall routine.
 
-Deleting `.adds/nickel-dissolve/uninstall` or creating `uninstall-now` in that folder requests removal when NickelHook next loads the plugin. The uninstall routine removes the mod's settings, guide, markers and logs, then tries to remove the empty folder. A `disabled-by-safety` file instead makes the display hook pass updates through. Check for its startup message if a recognised display stays inactive.
+Deleting `.adds/nickel-dissolve/uninstall` or creating `uninstall-now` in that folder requests removal when NickelHook next loads the plugin. The uninstall routine removes the mod's settings, guide, manifest, markers and logs, then tries to remove the empty folder. A `disabled-by-safety` file instead makes the display hook pass updates through. Check for its startup message if a recognised display stays inactive.
 
 ## Logs and debugging
 

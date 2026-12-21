@@ -12,11 +12,23 @@ override PKGCONF  += Qt5Widgets
 override CFLAGS   += -Wall -Wextra -Werror -fvisibility=hidden
 override CXXFLAGS += -std=gnu++11 -Wall -Wextra -Werror -Wno-missing-field-initializers -fvisibility=hidden -fvisibility-inlines-hidden
 override KOBOROOT += res/doc:$(NDS_CONFIG_DIR)/doc res/uninstall:$(NDS_CONFIG_DIR)/uninstall
+override KOBOROOT += tmp/mod.manifest:$(NDS_CONFIG_DIR)/mod.manifest
+override GENERATED += tmp/mod.manifest
 
-override SKIPCONFIGURE += strip
-strip:
-	$(STRIP) --strip-unneeded src/libnickeldissolve.so
+strip: $(LIBRARY)
+	$(STRIP) --strip-unneeded $(LIBRARY)
 .PHONY: strip
+
+# NickelModManager checks the hash of the installed library, after stripping.
+install koboroot: tmp/mod.manifest
+tmp/mod.manifest: export MOD_VERSION = $(or $(VERSION),dev)
+tmp/mod.manifest: strip
+	mkdir -p $(@D)
+	@set -e; digest=$$(sha256sum $(LIBRARY)); \
+	printf '%s\n' '[mod]' 'schema=1' 'library=$(notdir $(LIBRARY))' \
+	    "version=$$MOD_VERSION" "sha256=$${digest%% *}" \
+	    'name=NickelDissolve' 'description=Animates page turns in the built-in reader.' \
+	    'creator=Nico Verbruggen' > $@
 
 ifeq ($(NDS_CONFIG_DIR),)
 override NDS_CONFIG_DIR := /mnt/onboard/.adds/nickel-dissolve

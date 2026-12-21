@@ -628,6 +628,7 @@ static bool nds_uninstall() {
     NDS_LOG("uninstall: removing NickelDissolve files");
     bool ok = true;
     ok = nds_del(NDS_CONFIG_DIR "/doc") && ok;
+    ok = nds_del(NDS_CONFIG_DIR "/mod.manifest") && ok;
     ok = nds_del(NDS_CONFIG_DIR "/default") && ok;
     ok = nds_del(NDS_CONFIG_DIR "/config") && ok;
     ok = nds_del(NDS_CONFIG_DIR "/nickel-dissolve.log") && ok;

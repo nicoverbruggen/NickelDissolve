@@ -19,7 +19,7 @@ jobs:
           submodules: true
 
       - name: Build
-        run: make clean all strip koboroot
+        run: make clean all strip koboroot VERSION="$GITHUB_REF_NAME"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
