@@ -40,6 +40,25 @@ const char *nds_hwtcon_wf_name(uint32_t wf) {
     }
 }
 
+// Both waits start with a marker. Capture it before the driver can write back to the argument.
+int nds_hwtcon_trace_wait(int (*real_ioctl)(int, unsigned long, void *), int fd,
+                          unsigned long request, void *argp, const char *source, int number) {
+    const uint32_t marker = nds_rd32((const uint8_t *)argp, 0);
+    const int saved = errno;
+    struct timespec start, end;
+    const bool timed = clock_gettime(CLOCK_MONOTONIC, &start) == 0;
+    errno = saved;
+    const int rc = real_ioctl(fd, request, argp);
+    const int error = errno;
+    long long elapsed_us = -1;
+    if (timed && clock_gettime(CLOCK_MONOTONIC, &end) == 0)
+        elapsed_us = ((end.tv_sec - start.tv_sec) * 1000000000LL + end.tv_nsec - start.tv_nsec) / 1000;
+    NDS_LOG("%s #%d WAIT_%s marker=%u elapsed_us=%lld rc=%d errno=%d", source, number,
+            request == NDS_HWTCON.wait_cmpl ? "COMPLETE" : "SUBMISSION", marker, elapsed_us, rc, rc < 0 ? error : 0);
+    errno = error;
+    return rc;
+}
+
 // Replace one full-screen update with N swept partial strips.
 void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *orig,
                       const struct nds_sweep_env *env) {
@@ -105,13 +124,14 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
         }
         if (mk == M) m_ok = true;
 
-        if (env->wait_complete) {                    // settle fully between strips: slower, more discrete
-            uint32_t md[2] = { mk, 0 };
-            env->real_ioctl(fd, plat->wait_cmpl, md);
-        } else {                                     // the normal path: wait for submission only, which
-            uint32_t wm = mk;                        // is what keeps the MDP from merging the strips
-            env->real_ioctl(fd, plat->wait_sub, &wm);
-        }
+        // Submission keeps the MDP from merging strips. Completion waits for the strip to settle.
+        const unsigned long wait = env->wait_complete ? plat->wait_cmpl : plat->wait_sub;
+        uint32_t md[2] = { mk, 0 };   // submission reads only the marker
+        static int traced = 0;
+        if (last && nds_verbose_enabled && traced < 40)
+            nds_hwtcon_trace_wait(env->real_ioctl, fd, wait, md, "final-strip", ++traced);
+        else
+            env->real_ioctl(fd, wait, md);
         if (env->delay_us > 0 && !last) usleep((useconds_t)env->delay_us);
     }
     // Hang-safety: marker M must reach the driver, else Nickel's WAIT_COMPLETE(M) never returns.

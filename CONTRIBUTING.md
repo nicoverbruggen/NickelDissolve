@@ -36,8 +36,10 @@ Logging is tied to the **mode** so a working device stays quiet:
 
 - In `nds_mode:sweep` (default), a successful sweep stays quiet. If a strip submission fails on HWTCON or MXCFB, the log records the driver, strip number in submission order, marker, waveform ID and `errno`.
 - `nds_log:1`: verbose page-turn / sweep traces (`SWEEP`/`SKIP`/`turn`, and the ioctl stream).
-- `nds_mode:observe`: passthrough (no animation) plus the full ioctl stream; use this to study a new device's e-ink traffic.
+- `nds_mode:observe` passes updates through without animation and logs the first 160 e-ink ioctls.
 - A malformed config turns verbose logging on for that boot automatically, so mistakes self-diagnose.
+
+On HWTCON, match a `final-strip` line to Nickel's `ioctl` wait by marker. Verbose mode traces up to 40 final strip waits and includes Nickel's waits in the first 160 e-ink ioctls. Each line shows the wait type, return code (`rc`) and `errno` on failure. `elapsed_us` measures time inside the wait ioctl in microseconds (-1 if unavailable). It does not measure when the panel visibly settles.
 
 The log is size-capped (256 KB) and rotates once to `nickel-dissolve.log.old`.
 

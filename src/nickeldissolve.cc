@@ -565,8 +565,10 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
 
     // Interface discovery, ahead of the 'F'-magic filter so an unmodelled platform still shows up.
     if (!nds_off() && !nds_safety_disabled && nds_verbose_enabled) {
+        const int saved = errno;
         nds_log_new_request(request);
         nds_sunxi_probe(request, argp, nds_turn_pending);
+        errno = saved;
     }
 
     // observe: log the e-ink ioctl stream (first 160), passthrough unchanged
@@ -583,12 +585,13 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
                         nds_rd32(u, OFF_MARKER), nds_rd32(u, OFF_TOP), nds_rd32(u, OFF_LEFT), nds_rd32(u, OFF_WIDTH), nds_rd32(u, OFF_HEIGHT),
                         owf, nds_wf_name(owf, plat), nds_rd32(u, OFF_UPDMODE) == UPD_FULL ? "FULL" : "PARTIAL", nds_dither(u, plat), nds_rd32(u, plat->flags_off));
                 logged = n;
-            } else if (nds_active && argp && request == nds_active->wait_cmpl) {
-                NDS_LOG("ioctl #%d WAIT_COMPLETE marker=%u", n, nds_rd32((const uint8_t *)argp, 0));
+            } else if (nds_active && argp && (request == nds_active->wait_cmpl ||
+                       (nds_active->wait_sub && request == nds_active->wait_sub))) {
                 logged = n;
-            } else if (nds_active && argp && nds_active->wait_sub && request == nds_active->wait_sub) {
-                NDS_LOG("ioctl #%d WAIT_SUBMISSION marker=%u", n, nds_rd32((const uint8_t *)argp, 0));
-                logged = n;
+                if (real_ioctl && nds_is_hwtcon(nds_active))
+                    return nds_hwtcon_trace_wait(real_ioctl, fd, request, argp, "ioctl", n);
+                NDS_LOG("ioctl #%d WAIT_%s marker=%u", n, request == nds_active->wait_cmpl ? "COMPLETE" : "SUBMISSION",
+                        nds_rd32((const uint8_t *)argp, 0));
             } else {
                 // An e-ink ioctl on an interface the mod does not drive. Without this the log was empty
                 // on exactly the devices a report is wanted from, which reads the same as "the mod saw

@@ -26,6 +26,8 @@ extern "C" {
 const struct nds_platform *nds_hwtcon_match(unsigned long request);
 bool        nds_hwtcon_wf_sweepable(uint32_t wf);
 const char *nds_hwtcon_wf_name(uint32_t wf);
+int         nds_hwtcon_trace_wait(int (*real_ioctl)(int, unsigned long, void *), int fd,
+                                  unsigned long request, void *argp, const char *source, int number);
 void        nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *orig,
                              const struct nds_sweep_env *env);
 
