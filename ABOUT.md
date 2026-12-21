@@ -1,375 +1,209 @@
-# NickelDissolve: technical details
+# NickelDissolve technical guide
 
-The technical companion to the [README](README.md): how the mod works, the full configuration
-reference (including debug settings), per-platform defaults, device internals, a map of the
-display hardware in every supported Kobo e-reader, the roadmap, and build instructions.
+NickelDissolve gives page turns a stepped wipe. It asks Kobo's display driver to update one vertical strip at a time using the page Nickel has already drawn. It does not render intermediate pages or install a kernel driver.
 
-A [NickelHook](https://github.com/pgaskin/NickelHook) mod. The Kindle's smooth page-turn wipe is
-a native MediaTek hardware "swipe" the Kobo drivers don't expose, so NickelDissolve approximates
-it from userspace: it intercepts the single full-screen e-ink update Nickel issues per page turn
-and replaces it with a **sequence of partial updates over vertical strips, swept across the
-screen**. The framebuffer already holds the new page, so each strip transitions that band from
-the old page to the new one; sweeping the bands reads as a directional wipe. It's a serial
-sequence of partial refreshes, so it's a **stepped** wipe, not a perfectly smooth hardware swipe.
+See the [README](README.md) for installation, removal and official device support. See [CONTRIBUTING.md](CONTRIBUTING.md) for the build and test procedure.
 
 ## How it works
 
-Three hooks, all resolved by symbol name (so no per-firmware offsets):
+The [core](src/nickeldissolve.cc) registers four optional hooks with NickelHook. Two intercept `ReadingView::goToNextPage` and `ReadingView::goToPrevPage` in `libnickel`. A third intercepts `ioctl` in `libkobo`. The fourth adds a control to [Reading settings](src/settingsui.cc) when the required widgets are available.
 
-- **`ReadingView::goToNextPage` / `goToPrevPage`** (in `libnickel`): the single sink every sequential page turn funnels into — a tap (`tapGesture` → `nextPage`), a swipe, and a physical button (`nextPageWithTimer`) all reach it through the PLT. They **arm the sweep** and record the **true direction** (which of the two fired; a backward turn sweeps the opposite way). Because it's the common sink, direction is Nickel's own decision rather than inferred, and non-turn renders (menus, book-open) never reach it, so they never arm.
-- **`ioctl`** (in `libkobo`): when a turn is armed, the next full-screen e-ink update is the page render; in `sweep` mode it's replaced with **N swept partial-strip updates** (except colour pages on Kaleido panels, which are detected from the update's waveform and left to full-refresh normally). The band count and band waveform are tuned per device (see *Per-device defaults*): a mono panel's strips reuse the turn's own greyscale waveform (GLR16/REAGL, or the dark reading waveform in Dark Mode), while a Kaleido colour panel's strips use `glkw16`, a sharper Kaleido B&W mode, or its dark counterpart in Dark Mode. The **last strip reuses Nickel's update marker**, so its following `WAIT_FOR_UPDATE_COMPLETE` resolves and there's no hang; a fallback resubmits the original if that strip fails.
-- **One driver per interface.** Each e-ink interface has its own source file: `driver_hwtcon.cc` (MediaTek), `driver_mxcfb.cc` (NXP i.MX, all three generations of its update struct) and `driver_sunxi.cc` (AllWinner). The `ioctl` number identifies the driver. On MediaTek and i.MX it also gives the argument size. `driver_common.h` holds only what all of them share and no logic: the descriptor the core needs, the update-struct offsets, and the environment struct a sweep is handed; the drivers share no logic, so they can diverge as more hardware is understood. They already have: the waveform ids collide between families (id 8 is `GCK16` on MediaTek but `DU4` on i.MX), which is exactly the kind of mistake separate files make hard to write. The AllWinner interface of the Elipsa and Sage does not share the flat update struct at all: its geometry sits behind a pointer and its flush mode is a separate word, which is why it is a driver rather than another row. Screen dimensions are read from the update itself (resolution-independent).
-- **Device identification, no model list.** The two per-device dials are derived, not looked up. **Band count** follows the panel's *physical* width, from its pixel size and the density Qt reports, so devices of the same physical size tune identically whatever their resolution, with nothing to maintain. The **colour-vs-mono** choice for the band waveform comes from `Device::getCurrentDevice()->hasColorDisplay()` in `libnickel`, resolved by symbol; if that symbol is ever missing the mod assumes mono. No firmware version, model id, or serial number is read from disk.
+1. A next or previous page call marks a turn as pending, before Nickel handles it. The call determines the direction even if the reader has remapped the tap zones. A second call replaces the pending turn.
+2. In sweep mode the first request on an enabled interface with **both width and height at least 512 pixels** consumes the pending turn. The time limit is about two seconds. Smaller requests pass through. This size check happens before the gesture and waveform checks. The mod does not check for a screen-sized rectangle, a zero origin or a successful change of page.
+3. The gesture setting and the checks below decide whether to animate that rectangle. A rejected candidate can use up the turn. A page may arrive in several rectangles, so only part of it may animate. An unrelated large redraw during the same window can also qualify.
+4. The driver divides the rectangle along its x axis. Each strip keeps the original top and height. Forward turns start at the right by default, previous turns at the left. The code works in update coordinates and does not compensate for rotation or infer the book's reading order.
 
-## How e-ink refreshes work
+### Per-gesture control
 
-Background for the above: a NickelDissolve strip, and every Kobo screen update, is one e-ink *refresh*, and a few properties of those refreshes shape the whole design.
+The [Qt event filter](src/gesture.cc) observes input without consuming it. A key press counts as a button. A touch or mouse release more than 40 screen pixels from the press counts as a swipe. A shorter move or exactly 40 pixels counts as a tap. When there is no recent classification, the mod uses the swipe setting. The last event can belong to a different action.
 
-**A pixel changes by moving particles, not by setting a value.** Each e-ink pixel is a microcapsule of charged black/white particles (plus coloured ones on Kaleido). Changing it means driving the panel through a *sequence of voltage pulses over many frames* so the particles physically migrate. That pulse sequence is the **waveform**.
+### Which requests animate
 
-**Refresh time is dominated by the waveform's frame count, not the region size.** The controller runs the waveform for its fixed duration whether the update covers the whole screen or a sliver; a bigger region costs more only in data/DMA, a secondary term. Splitting a turn into N strips therefore costs on the order of N refreshes, but what that costs in wall-clock time depends on the interface rather than the panel. Measured on-device, a band takes about 10 ms on MediaTek, which hands each one to the controller and moves on, against about 28 ms on i.MX, where there is no submission wait and the delay between strips is essentially the whole cost. `nds_strips` and `nds_delay_us` are the smoothness/speed dials.
+A **rectangle** specifies where to update. The **update mode** and **waveform** are separate choices. On the i.MX6SLL EPDC, full mode drives every pixel in the rectangle and partial mode drives changed pixels. Either can cover the whole screen. A waveform controls how the display drives a transition over time. The name in a trace describes a request. The driver can remap it, and its visible effect depends on the panel, waveform file, temperature and previous image.
 
-**The waveform mode is the quality/speed dial**, and it's the vocabulary in the config and the logs:
+| Interface | Default candidate | What each strip requests |
+|---|---|---|
+| [MediaTek HWTCON](src/driver_hwtcon.cc) | `GL16` (3), `GLR16` (4) or `GLKW16` (9), in either mode | Partial mode. On a colour display use 8 for input 3 or 4, and 9 for input 9. Otherwise keep the input waveform. |
+| [NXP MXCFB](src/driver_mxcfb.cc), 72 bytes | Partial mode with ID 5, 6, 7 or 10 | Partial mode with the input waveform. |
+| [Allwinner sunxi](src/driver_sunxi.cc) | A large `DISP_EINK_UPDATE2` rectangle. There is no waveform filter. | Replace the packed mode word with `0x420` (GL16 plus the regional bit). |
 
-- **GC16** — full 16-level greyscale, the "flash": it cycles pixels through black and white to fully settle, so no ghosting, but it visibly blinks and is slow. Kobo forces it on book-open, chapter jumps, and wake; NickelDissolve never sweeps a GC16 update, it lets that flash happen.
-- **GLR16 / GL16 / REAGL** — flashless greyscale ("regal"): straight to the new image, no black blink, at a slight ghosting risk. This is the normal reading page-turn waveform, and what the swept strips reuse.
-- **DU / A2** — 1–2 level, very fast and ghosty; used for menus and quick feedback.
+HWTCON and MXCFB use integer division for the strip width. The rightmost strip takes the remainder even when sent first. Allwinner uses inclusive endpoints and rounds interior boundaries down to multiples of eight pixels relative to the left edge. The mod leaves the outer edges in place.
 
-**One update is one `ioctl` to the EPD controller**, describing a rectangle (top/left/width/height), a waveform mode, full vs partial, and a **marker** (an id). The controller reads the framebuffer for that rectangle and drives the panel through the waveform. Software then waits on the marker — either for *submission* (queued) or *completion* (settled on glass). That is how Nickel serialises a turn, and how the mod's last strip reuses Nickel's marker so the following wait resolves and nothing hangs.
+### Light, dark and colour pages
 
-**The panel must be powered to drive anything.** After a short idle the controller powers down the panel's source/gate drivers and the EPD PMIC (VCOM); the next update has to wake them first, and after a full system sleep the whole display pipeline re-inits. That wake latency falls on the first update after an idle, so the first turn after a pause or a wake is heavier than a warm one.
+These IDs belong to the **driver interface**. Using a number from the wrong column can request a different waveform.
+
+| Raw ID | HWTCON (Libra Colour header) | MXCFB (Libra 2 driver) |
+|---|---|---|
+| 0 | INIT | INIT |
+| 1 | DU | DU |
+| 2 | GC16 | GC16 |
+| 3 | GL16 | GC4 |
+| 4 | GLR16 (also called REAGL) | A2 |
+| 5 | No entry | GL16 |
+| 6 | A2 | GLR16 (logged as REAGL) |
+| 7 | No entry | GLD16 (logged as REAGLD) |
+| 8 | GCK16 | DU4 |
+| 9 | GLKW16 | GCK16 |
+| 10 | GCC16 | GLKW16 |
+| 11 | GLRC16 | No entry |
+| 257 | AUTO | AUTO |
+
+The mod asks `Device::getCurrentDevice()->hasColorDisplay()` to choose the HWTCON strip waveform. If the query is unavailable, it keeps the original waveform. It infers a dark turn from the incoming ID 9. It does not read the theme setting. **An incoming 8 passes through, but the mod itself requests 8 for light strips on colour panels.** Both uses of 8 mean GCK16 at this interface. The driver can map that ID to a different waveform slot.
+
+Kaleido uses a colour filter array (CFA). The mod does not inspect pixels. It skips HWTCON requests for GCC16 and GLRC16 by default and adds `HWTCON_FLAG_CFA_SKIP` to swept HWTCON strips. This asks the driver to skip colour processing. The flag is set even if the panel query returns mono.
+
+This filter can miss colour. In firmware 4.46.23852, one `KoboScreenMTK::handleAutoWfm` path uses a sampled grey test to select 4 or 11 in light mode. The dark branch can select 9 without testing the pixels. Another path chooses 2 or 8 for grey and 10 for colour. Small marks can escape sampling. One page can also have separate text and image updates. If colours look wrong, disable the animation and compare the same page.
+
+### HWTCON night mode and the first strip
+
+The [Libra Colour driver](#public-sources) starts with waveform-based night mode enabled. It translates the requested ID before it submits the task. While this feature is enabled, translated IDs 8 and 9 select night mode and other IDs clear it. This path leaves framebuffer inversion off. An explicit `HWTCON_SET_NIGHTMODE` command disables waveform-based selection and controls inversion separately. A light page can therefore request a strip that selects driver night mode without changing the reader's theme.
+
+When night mode or the temperature zone changes, the driver waits for active waveform lookup tables (LUTs) to become free before it reassigns slots. The waveform file also matters. The driver's `0x16` table maps both 8 and 9 to slot 2. Its `0x72` table gives them separate slots 8 and 9.
+
+A change from an ordinary update to the first colour-panel strip can trigger this wait if the translated ID changes the night state. Repeated strips in the same state do not require a change. To see whether this explains a pause, compare the effective waveform, night state, temperature zone, slot wait and power-up timing on the reader. A log of requested IDs alone cannot establish the cause.
+
+### Scheduled refreshes
+
+Nickel decides when to request a cleaning refresh. The reader's counter, chapter changes and content can affect this decision. The mod does not run its own page counter or send a cleaning refresh after each sweep.
+
+On HWTCON, input IDs 2 and 8 pass through even with the experimental waveform filter disabled. On MXCFB, ID 2 and all full-mode requests pass through. When the reading view is open and such a request arrives without a pending turn, the mod also skips the next large non-flash update from the same gesture within about two seconds. These checks cover specific requests. They cannot identify every refresh that looks like a flash. In particular, Allwinner does not use this check.
+
+## Pacing, waits and failures
+
+| Interface | Default after a successful strip | Extra delay before the next strip |
+|---|---|---|
+| HWTCON | Wait for submission | 0 |
+| MXCFB | No wait | 30,000 µs |
+| Allwinner | Request frame sync by frame ID | 0 |
+
+HWTCON and MXCFB let the caller choose a marker. Earlier strips get temporary markers from a counter starting at `0xF0000000`. The last strip in submission order carries Nickel's original marker. This preserves the ID for any later wait by Nickel. It does not make that marker cover every earlier strip. The mod does not reserve a marker range with the driver.
+
+The mod makes a working copy of the update description. It does not make a private copy of the framebuffer. The underlying driver can combine requests, read pixels later or retry regions after a collision. A short send or wait does not tell you when the framebuffer was last read or when the panel settled.
+
+- HWTCON can signal submission before it selects a waveform slot, waits for power and triggers the controller. A missing marker or a timed-out wait can return zero. The Libra Colour source uses a 20-second marker timeout despite the five-second comment in the ioctl header. This limit applies to one wait. It tells us little about the duration of a typical strip.
+- The Libra 2 MXCFB driver can merge adjacent rectangles. A completion wait for a missing nonzero marker can return zero. A successful wait can return a positive value. The delay between strips does not establish completion.
+- Allwinner returns a frame order on its queued update path. A zero return alone does not establish that it queued a frame. The frame-sync wait can return without finding the order it was given.
+
+If an HWTCON or MXCFB strip send returns an error, the mod logs the failure and continues. If no successful send carried Nickel's marker, it tries the original request once. A failed earlier strip can leave a gap even when the last strip succeeds. The hook reports success to Nickel after a sweep even if the retry failed. A wait error alone does not trigger a retry.
+
+On Allwinner, the mod treats any nonnegative send result as a frame ID for the wait, including zero. The driver can reject zero. If all sends return errors, the mod retries the original request. Otherwise it returns the last send result even if the last strip failed. A partial failure can leave an incomplete page.
+
+An idle display can take extra time to start. Power-up is one possible explanation for a pause on the first strip. The mod measures the gap since the last recognised HWTCON or MXCFB send, or the end of the last sweep. It does not read the power state. The idle settings below are experiments. A submission wait cannot guarantee that power-up is complete.
 
 ## Configuration reference
 
-**The config file is optional and none is shipped.** With no config, the mod runs on its
-defaults; the wipe is on out of the box. To override, create a
-plain-text `.adds/nickel-dissolve/config` with one `key:value` per line, containing only the keys
-you want to change; delete it to return to the defaults. Changes take effect on reboot (config
-is read once at startup). An unrecognised key is accepted and silently ignored.
+The mod reads `.adds/nickel-dissolve/config` once at startup. No file is required. Put one `key:value` on each line. Keys are case-sensitive, the first occurrence wins, and `#` starts a comment. Unknown keys have no effect. Use decimal integers. Reboot after editing the file. Delete it and reboot to restore the defaults.
 
-User settings (also documented on-device in `.adds/nickel-dissolve/doc`):
-
-| key | default | meaning |
+| Key | Default | Effect |
 |---|---|---|
-| `nds_mode` | `sweep` | `sweep` = do the wipe; `observe` = passthrough + log only; `off` = fully inert |
-| `nds_strips` | *(auto, by physical panel width)* | number of vertical bands (2–32). More = smoother + slower. **Unset = per-device default**, scaled so a band covers ~0.35 in on any screen and capped at 12 (10 on a Clara, 12 on a Libra Colour, 9 on an Elipsa; see below); set a value to override, up to 32 |
-| `nds_delay_us` | *(auto, per-platform)* | extra pause between strips, µs (0–50000); the animation-speed dial. **Unset = per-platform default** (see below); set a value to override |
-| `nds_direction` | `rtl` | forward-turn sweep direction (`rtl` or `ltr`); back turns flip automatically |
-| `nds_animate_on_swipe` | 1 | `0` = swipe turns don't animate |
-| `nds_animate_on_tap` | 1 | `0` = tap turns don't animate (the classic swipe-animates/tap-instant split; see *Per-gesture control* below) |
-| `nds_animate_on_button` | 1 | `0` = physical page-turn button presses don't animate |
-| `nds_cold_skip_ms` | 0 (off) | when the panel has been idle this long (ms) it has powered down, and the first turn after would stutter while it wakes. Non-zero passes that one turn through as a normal refresh instead of animating it. Superseded by `nds_prewarm_ms` |
-| `nds_prewarm_ms` | 0 (off) | the better cold-wake handler: when the panel has been idle this long (ms), spend the wake on a 2-pixel sliver at the sweep's leading edge, so the stall is a hairline rather than a whole band, and the real bands then run warm |
+| `nds_mode` | `sweep` | `sweep` enables animation. `observe` traces requests without sweeping. `off` disables the sweep and starts without verbose tracing. Startup logging and the settings hook remain. Other values select `sweep`. |
+| `nds_strips` | Automatic | Set 2 to 32 strips. More strips add work and may slow the turn. |
+| `nds_delay_us` | See pacing table | Extra delay between strips in microseconds, from 0 to 50000. |
+| `nds_direction` | `rtl` | Use `ltr` to start forward turns on the left. Previous turns reverse the configured order. |
+| `nds_animate_on_swipe` | 1 | Set to 0 to skip swipes and unclassified turns. |
+| `nds_animate_on_tap` | 1 | Set to 0 to skip taps. |
+| `nds_animate_on_button` | 1 | Set to 0 to skip button turns. |
+| `nds_log` | 0 | Set to 1 to trace a sweep. |
+| `nds_cold_skip_ms` | 0 | On HWTCON and MXCFB, skip the sweep after an idle gap of at least this many milliseconds. Zero disables it. |
+| `nds_prewarm_ms` | 0 | On HWTCON and MXCFB, send a two-pixel strip at the leading edge after this idle gap in milliseconds. HWTCON also waits for its submission. Any positive value disables `nds_cold_skip_ms`. |
 
-Debug settings (`nds_debug_*`), for troubleshooting and experiments, not everyday use; the
-defaults are correct per device:
-
-| key | default | meaning |
-|---|---|---|
-| `nds_debug_strip_waveform` | 0 = per-device default | **0** uses the per-device band waveform (colour panels: `glkw16` in day mode, `GLKW16` in Dark Mode; else reuse the turn's own waveform; see below). Non-zero forces a raw, **platform-specific** id (hwtcon: 1=DU 3=GL16 4=GLR16 8=glkw16 9=GLKW16; mxcfb: REAGL=6 GC16=2; sunxi flush modes: 0x402=DU 0x420=flashless regional, the default, 0x404=GC16) |
-| `nds_debug_wait` | `submission` | between strips wait for `submission` (fast) or `complete` (slower, more discrete) |
-| `nds_debug_cfa_skip` | 1 | **Kaleido colour panels:** set `HWTCON_FLAG_CFA_SKIP` on the swept strips (skips the per-region CFA colour pass whose boundaries seam). Correct because only B&W reading turns are ever swept; no-op on mono/i.MX |
-| `nds_debug_force_bw` | 0 | **Kaleido colour panels:** `1` = force the **whole device** to greyscale by OR-ing `HWTCON_FLAG_CFA_SKIP` into *every* hwtcon update (menus, home, covers, reading). A full-B&W / accessibility switch, independent of the animation; also a quick way to confirm the panel's colour pipeline is the variable. No-op on mono/i.MX |
-| `nds_debug_sweep_any_waveform` | 0 | `1` = bypass the greyscale-waveform allowlist and sweep *any* non-GC16 update (the old behaviour), including colour pages. For experiments/diagnosis; expect colour turns to look wrong |
-
-Set **`nds_log:1`** to log the ioctl stream and sweep events, or use `nds_mode:observe` to log without animating. Each SEND trace includes `wf=<id>(<name>) dither=0x.. flags=0x..`. With the default `nds_log:0`, successful sweeps stay quiet. If a strip submission fails on HWTCON or MXCFB, the mod logs the driver, strip number in submission order, marker, waveform ID and `errno`. A malformed config turns tracing on for that boot automatically. The `nds_log` key replaces the former `nds_debug_log_ioctl` key.
-
-Tuning guide: leave `nds_debug_strip_waveform:0` for best quality; use `nds_strips`/`nds_delay_us` for smoothness/speed.
+The Reading settings switch changes the running on/off flag and tries to save `nds_mode:sweep` or `nds_mode:off`. In `observe` the switch can appear checked even though no animation runs. If you started in `observe`, reboot after changing the mode to resume animation.
 
 ### Per-device defaults
 
-Unset knobs fall back to a default derived from the hardware, so the wipe looks right on each device out of the box (an explicit value in the config always wins). Three things are tuned.
+The mod estimates screen density from the diagonal pixel count and physical size reported by Qt. It accepts 100 to 400 dpi. For HWTCON and MXCFB it estimates portrait width as three quarters of the longest update edge seen so far. The target strip width is 0.354 inches. Allwinner uses the current rectangle width and a target of 0.687 inches. Without a usable density the fallback is 105 pixels per strip, or 203 on Allwinner.
 
-**Band count — by physical panel width.** The wider the screen *in inches*, the more bands, so a band covers about the same physical distance on every device and the wipe reads at a comparable pace. The target is **0.354 inches per band**, which is what the two tuned devices already do: a Clara is 1072 px at 300 dpi (3.57 in) with 10 bands, a Libra Colour is 1264 px at 300 dpi (4.21 in) with 12.
+The automatic count rounds to the nearest strip and stays between 2 and 12. It defaults to 10 before a usable width is available. For example, at 300 dpi a longest edge of 1448 pixels gives 10 strips, and 1680 gives 12. On Allwinner, 1404 pixels at 227 dpi gives 9 and 1440 at 300 dpi gives 7. These are calculated examples. An explicit `nds_strips` overrides the calculation.
 
-Pixel width is not a usable substitute. Both tuned devices are 300 dpi, so pixels and inches agree there and the difference is invisible; it stops being invisible at any other density. Counting pixels would give the 8-inch Sage more bands than the 10.3-inch Elipsa, because the Sage has more of them on a smaller screen. Density comes from Qt's `QScreen`, computed from the diagonal so rotation does not matter and bounded to 100–400 dpi; if it is unavailable the mod falls back to a fixed pixel width per band, scaled by the same ratio as the target (105 px on the flat interfaces, 203 px on AllWinner).
+### Debug settings
 
-| Device | Panel | Density | Physical width | `nds_strips` (unset) |
-|---|---|---|---|---|
-| Clara BW, Clara Colour, Clara 2E, Clara HD | 1072x1448 | 300 dpi | 3.57 in | 10 |
-| Nia | 758x1024 | 212 dpi | 3.58 in | 10 |
-| Aura HD | 1080x1440 | 265 dpi | 4.08 in | 12 |
-| Libra Colour, Libra 2, Libra H2O | 1264x1680 | 300 dpi | 4.21 in | 12 |
-| Aura ONE | 1404x1872 | 300 dpi | 4.68 in | 12 *(capped)* |
-| Forma | 1440x1920 | 300 dpi | 4.80 in | 12 *(capped)* |
-| Elipsa 2E | 1404x1872 | 227 dpi | 6.19 in | 12 *(capped)* |
-| Sage | 1440x1920 | 300 dpi | 4.80 in | 7 *(AllWinner)* |
-| Elipsa | 1404x1872 | 227 dpi | 6.19 in | 9 *(AllWinner)* |
-
-**The derived count is capped at 12** (`NDS_MAX_AUTO_STRIPS`), which is what the old panel-size rule topped out at, so this is a ceiling that was always there implicitly. It is a *time* limit rather than a size one: a band does not cost the same everywhere. Measured on-device, a band takes about **10 ms** on the MediaTek interface, which hands each one off and moves on, against about **28 ms** on i.MX, which has no submission wait and paces with a delay instead. Past a point more bands only makes a turn slower without looking better. An explicit `nds_strips` still reaches 32.
-
-**AllWinner devices use a wider band** (0.69 in against 0.354 in), because each band there is a full completion-waited refresh on an older controller driving a large panel. That figure is set from what reads well on an Elipsa rather than derived.
-
-The Nia and the Clara are the clearest case for the rule: very different pixel counts, nearly identical physical width, so they get the same number of bands. The Aura ONE and the Elipsa are the mirror image, sharing a resolution at different densities: the Elipsa is physically much wider, and only the density tells them apart.
-
-**Band waveform — by panel type, and day vs Dark Mode.** A Kaleido *colour* panel renders crisper, slightly faster B&W bands with `glkw16` (a Kaleido B&W-optimised waveform) in the reader's day mode. In Dark Mode the turn itself is the dark reading waveform `GLKW16`, and the bands follow it so they stay sharp and don't ghost. Mono panels reuse the turn's own greyscale waveform in either mode. The colour-vs-mono answer comes from `Device::hasColorDisplay()` (see *How it works*):
-
-| Panel | Example devices | Band waveform, day | Band waveform, Dark Mode |
-|---|---|---|---|
-| Kaleido colour (hwtcon) | Libra Colour, Clara Colour | `glkw16` (raw id 8) | `GLKW16` (raw id 9) |
-| mono (hwtcon) | Clara BW | reuse the turn's `GLR16` | reuse the turn's `GLKW16` |
-| mono (mxcfb) | Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra H2O | reuse the turn's `REAGL` | reuse the turn's waveform |
-| mono (sunxi) | Elipsa, Sage | `0x420`, a flashless regional mode | same |
-
-The day-mode `glkw16` is the raw *kernel* EPD id `8` the mod writes into the bands. libkobo's `KoboScreenMTK` numbers waveforms differently (it calls id 8 `GCK16` and glkw16 `9`), so the kernel id and the libkobo name can look inconsistent; the kernel is the authority for what actually runs, and id 8 was confirmed by eye to be the sharp Kaleido B&W mode on the Libra Colour and Clara Colour. In Dark Mode the mod instead writes kernel id `9` (`GLKW16`), matching the dark reading waveform the turn already uses; drawing the bands with the day id there ghosts badly, confirmed on a Clara Colour. On a mono panel the strips reuse the turn's own waveform, which keeps every band a full-quality render and matches whatever the panel supports.
-
-**Inter-strip delay — by platform.** The three e-ink platforms pace themselves differently:
-
-| Platform | `nds_delay_us` (unset) | why |
+| Key | Default | Effect |
 |---|---|---|
-| hwtcon (MediaTek) | 0 | the driver's submission-wait already paces the strips |
-| mxcfb (i.MX) | 30000 | no submission-wait, so strips need an explicit delay or the controller merges them into one instant refresh |
-| sunxi (AllWinner) | 0 | each band is waited on by its own frame id, which paces it; without that wait the driver drops bands |
+| `nds_debug_strip_waveform` | 0 | Use the defaults above. A positive decimal value overrides the strip waveform or Allwinner mode word. Use `1056` for `0x420`. The parser reads `0x420` as zero. |
+| `nds_debug_wait` | `submission` | `complete` asks for a completion wait after each successful HWTCON or MXCFB strip, including the last. MXCFB has no submission wait. Allwinner ignores this option. |
+| `nds_debug_cfa_skip` | 1 | Add `0x8000` to HWTCON strip flags. Setting 0 leaves any existing flag in place. |
+| `nds_debug_force_bw` | 0 | Add the CFA skip flag to every intercepted HWTCON send, including menus and covers. **Applies in observe mode too.** Off mode disables this override. Leave this off for a stock trace. |
+| `nds_debug_sweep_any_waveform` | 0 | Bypass the HWTCON and MXCFB waveform lists. The flash, geometry and release checks still apply. This can animate colour content. |
 
-To tune the feel, reach for `nds_strips` (smoothness) and `nds_delay_us` (speed) first; `nds_debug_strip_waveform` can still force a specific waveform to experiment.
+### Logs and testing
 
-## Per-gesture control
+Read `.adds/nickel-dissolve/nickel-dissolve.log`. Startup diagnostics include firmware and hardware data when available. They do not determine the driver. The logger checks on its first write and tries to rotate an existing file larger than 256 KiB to `nickel-dissolve.log.old`. It can grow past that size during a run.
 
-By default **every page-turn gesture animates** (swipes, taps, and physical page-turn buttons), and each can be disabled individually via `nds_animate_on_swipe` / `nds_animate_on_tap` / `nds_animate_on_button`.
+The trace is limited. For example, it records up to 96 distinct request numbers and 160 decoded framebuffer ioctl lines. Swept requests return before the ordinary passthrough trace. Strip sends use the underlying ioctl directly. Failed HWTCON and MXCFB strip sends log the driver, strip number in submission order, marker, waveform ID and `errno` even with verbose tracing off. See [Logs and debugging](CONTRIBUTING.md#logs-and-debugging) for HWTCON wait timing. Some config syntax errors enable tracing in sweep mode. Unknown keys and invalid values need not produce a warning.
 
-Direction and whether a turn even happened both come from the `goToNextPage` / `goToPrevPage` sink, so the mod infers neither. What the sink can't say is which input caused the turn, and the per-gesture toggles need that. So the mod also installs an **app-wide Qt event filter** (`gesture.cc`) that classifies the most recent finished input purely by type: a key press is a BUTTON, a press→release that moved less than ~40 px is a TAP, anything longer is a SWIPE. An armed turn then applies the matching toggle: a key → `nds_animate_on_button`, a tap → `nds_animate_on_tap`, otherwise (a swipe, or the filter not up yet) → `nds_animate_on_swipe`.
+For a comparison, start with `nds_mode:observe` and no debug overrides. Then repeat in `sweep` with `nds_log:1`. Reboot between runs and copy each log before the next run. Check forward and previous turns, tap zones, buttons, both orientations, light and dark pages, coloured illustrations and a scheduled refresh. Compare immediate turns with turns after the same idle interval.
 
-The filter observes only; every event passes through unchanged, and it never touches direction — that is always which of the two sinks fired. Because arming is the real turn sink, a center tap that merely raises the reading menu never reaches `goToNextPage`, so it never arms and never animates; there is no tap-zone or tap-position logic at all. (An earlier version predated the sink hook and inferred a tap's direction from which screen half it landed in, which sweeps the wrong way for readers who remap Kobo's tap zones; hooking the sink is what fixed that.)
-
-## Safety internals
-
-- In `sweep` (the default), **only the full-screen update immediately following a page turn is ever touched** (and the arming expires after ~2 s); all other ioctls pass through byte-for-byte, so menus/UI/images are unaffected.
-- **`nds_mode:observe` changes nothing on screen:** it forwards every ioctl untouched and only logs; `nds_mode:off` is fully inert (no logging either).
-- **No hang:** on the flat interfaces the last strip carries Nickel's marker, and a hang-safety fallback resubmits the original update if that strip fails. On AllWinner the marker is returned by the driver rather than chosen, so the last band's frame id is the one Nickel waits on by construction; if every band is refused, the original update is resubmitted.
-- Hook is `optional` (firmware mismatch = inert). Worst realistic failure is a garbled frame fixed by the next refresh: recoverable, not a brick.
-- Revert with `nds_mode:off` (or `observe` to keep the logs), or delete `.adds/nickel-dissolve/uninstall` and reboot to remove the mod.
+VirtualNickel can check hooks, settings and request handling when the relevant calls are present. A trace measures software timing. Use the same physical reader and firmware with a camera to compare visible strip order, pauses, flashing, missing areas, residual images and colour. Check the first and last strips separately.
 
 ## Kobo hardware map
 
-A reference map of the display hardware in every Kobo e-reader that still receives firmware updates. The mod only runs on devices whose e-ink driver it recognises, so this table is what a decision to broaden support is made from. It is separate from *Device support* below, which records what the mod actually claims today.
+These are firmware package families and board identifiers. The first group uses 4.38.23852 (`kobo3` through `kobo11`), the second uses 4.46.23852 (`kobo12` through `kobo14`). They describe available boot images and the expected display path. They do not establish which kernel, panel revision or waveform file an individual reader uses.
 
-Everything here was read out of Kobo's own firmware, not from community lists. The method is repeatable: Kobo builds one firmware image per **hardware platform** (`kobo3` through `kobo14`), not per device, and each firmware zip carries an `upgrade/` tree whose top directory names the SoC (`mx50-ntx`, `mx6sl-ntx`, `mx6sll-ntx`, `mx6ull-ntx`, `b300-ntx`, `mt8113t-ntx`) and whose subdirectories name the NTX board revisions. The device tree or kernel inside then names the EPD controller driver, which is what decides the ioctl interface. Firmware for all platforms was checked at 4.38.23684 / 4.38.23697 / 4.45.23697 (April and May 2026).
-
-### Platforms, devices and e-ink interface
-
-| Platform | SoC | EPD driver | Interface | Devices |
-|---|---|---|---|---|
-| `kobo3` | NXP i.MX50 | `mxc_epdc_fb` (Linux 2.6.35.3) | `mxcfb` | Touch A/B |
-| `kobo4` | NXP i.MX50 | `mxc_epdc_fb` (Linux 2.6.35.3) | `mxcfb` | Touch C, Glo, Mini, Aura HD |
-| `kobo5` | NXP i.MX50 | `mxc_epdc_fb` (Linux 2.6.35.3) | `mxcfb` | Aura, Aura H2O |
-| `kobo6` | NXP i.MX6SL | `mxc_epdc_fb` (Linux 3.0.35) | `mxcfb` | Glo HD, Touch 2.0, Aura ONE, Aura H2O Edition 2 v1, Aura Edition 2 v1, Aura ONE Limited Edition |
-| `kobo7` | NXP i.MX6SLL and i.MX6ULL | `fsl,imx6sll-epdc` / `fsl,imx7d-epdc` | `mxcfb` | Clara HD, Aura H2O Edition 2 v2, Aura Edition 2 v2, Forma, Nia (i.MX6ULL), Libra H2O |
-| `kobo8` | AllWinner B300 | sunxi `EINK_*` | `sunxi` | Sage, Elipsa |
-| `kobo9` | NXP i.MX6SLL | `fsl,imx6sll-epdc` / `fsl,imx7d-epdc` | `mxcfb` | Libra 2 |
-| `kobo10` | NXP i.MX6SLL | `fsl,imx6sll-epdc` / `fsl,imx7d-epdc` | `mxcfb` | Clara 2E |
-| `kobo11` | MediaTek MT8113T | `mediatek,hwtcon` | `hwtcon` | Elipsa 2E |
-| `kobo12` | MediaTek MT8113T | `mediatek,hwtcon` | `hwtcon` | Clara BW (N365), Clara Colour |
-| `kobo13` | MediaTek MT8113T | `mediatek,hwtcon` | `hwtcon` | Libra Colour |
-| `kobo14` | MediaTek MT8113T | `mediatek,hwtcon` | `hwtcon` | Clara BW (P365) |
-
-The MediaTek device trees identify the SoC as `mediatek,mt8110` / `mediatek,mt8512`; `MT8113T` is the NTX platform name for the same part. The `hwtcon` block sits at `0x14000000` on all four MediaTek platforms.
-
-### NTX board revisions
-
-One device can ship in several board revisions, each with its own kernel and device tree, and the revisions are where the EPD panel and the EPD PMIC change. The mod cannot see the model name, so this is the level any hardware-dependent behaviour has to be reasoned about.
-
-| Platform | Board revisions in the firmware | EPD PMIC (where the device tree says) |
-|---|---|---|
-| `kobo3` | `E60610` | not in a device tree (board data is compiled into the kernel) |
-| `kobo4` | `E50610`, `E60610D`, `E606B0`, `E606C0` | as above |
-| `kobo5` | `E606F0B`, `E606G0` | as above |
-| `kobo6` | `E60Q90`, `E60QL0`, `E60QM0A`, `E60QM0B`, `E70Q00` | as above |
-| `kobo7` | `E60K00`, `E60K00B0x00`, `E60QL0`, `E60QM0`, `E70K00`, `E80K00`, `E60U20A0x10`, `E60U20B0x00` | TI TPS6518x throughout, plus Silergy SY7636 on `E70K00` / `E80K00` / `E60U20`; `E60QL0` uses Fiti FP9928 instead |
-| `kobo8` | `E80P00-A0x10`, `E80P00-C0x20`, `E80P00-D0x20`, `EA0P10-A0x10` | not exposed the same way (AllWinner `.fex` images) |
-| `kobo9` | `E70K10`, `E70K10A0x10`, `E70K10B0x00`, `E70K10C0x00`, `E70K10E0x00`, `E70K10F0x00` | TPS6518x + SY7636; the **F revision adds Fiti JD9930** |
-| `kobo10` | `E60K20`, `E60K20A0x10`, `E60K20B0x00` | TPS6518x + SY7636; the **B revision adds Fiti JD9930** |
-| `kobo11` | `EA0T00-A0x30` | panel 1872x1404 |
-| `kobo12` | `E60T00-D0x00`, `E60T00-E0x00` (each in an `-ON` and an `-OFF` variant) | panel 1448x1072 |
-| `kobo13` | `E70T00-A0x00`, `E70T00-C0x00` | panel 1680x1264 |
-| `kobo14` | `E60V00-D0x00-OFF` | panel 1448x1072 |
-
-The six Libra 2 board revisions are the clearest example of why this matters: they are one device to the user and to Nickel, but `E70K10F0x00` drives its panel through a different EPD PMIC than the rest. The MediaTek panel sizes are read straight from the `hwtcon` `epd` node and confirm which board code is which device.
-
-The P365 Clara BW (`kobo14`) is the same 1448x1072 `hwtcon` panel as the N365 (`kobo12`) on a different board: `E60V00` names itself a "MediaTek MT8110 TPV board" rather than an NTX one, and ships a newer 4.9.77 kernel build. Its `KoboRoot.tgz` carries the same `libnickel` and `libkobo` as `kobo12`, so Nickel treats both the same. One difference is unexplained: the `E60V00` device tree sets `cfa_panel` and `color_format = 4` on the `hwtcon` node, which neither the N365 black-and-white tree nor the Clara Colour tree does. Whether the driver treats that panel as a colour-filter panel is not knowable from the tree. The mod takes colour from `Device::hasColorDisplay`, so it drives a P365 as mono either way; an `nds_mode:observe` log from one would settle it.
-
-### The three update interfaces
-
-`libkobo.so` is a single binary that serves every device and picks its screen backend at run time. It is byte-identical across `kobo3` through `kobo11` on 4.38, and a second build serves `kobo12` / `kobo13` / `kobo14` on 4.45. It carries three screen backends, each with a set of per-device configuration classes named by Kobo's internal codenames:
-
-- `KoboScreenNXP` (`mxcfb`): Alyssum, Dahlia, Dragon, Frost, Goldfinch, Io, Kraken, Luna, Nova, Phoenix, Pika, Pixie, Snow, SnowSLL, Star, Storm, Trilogy
-- `KoboScreenAllWinner` (`sunxi`): Cadmus, Dragon, Europa
-- `KoboScreenMTK` (`hwtcon`): Condor, Monza, Spa
-
-`libnickel` holds the table those codenames come from, as an array of `{codename, id, model name}`. Resolving its pointers (rather than reading strings in address order, which only shows what the linker put next to what) gives the mapping:
-
-| Codename | Model | Codename | Model |
+| Package | Model | Platform and board identifiers | Release behaviour |
 |---|---|---|---|
-| `trilogy` | Touch | `nova` | Clara HD |
-| `kraken` | Glo | `frost` | Forma |
-| `pixie` | Mini | `luna` | Nia |
-| `dragon` | Aura HD | `cadmus` | Sage |
-| `phoenix` / `star` | Aura | `storm` | Libra H2O |
-| `dahlia` | Aura H2O | `goldfinch` | Clara 2E |
-| `alyssum` | Glo HD | `europa` | Elipsa |
-| `pika` | Touch 2.0 | `io` | Libra 2 |
-| `daylight` | Aura ONE | `condor` | Elipsa 2E |
-| `snow` | Aura H2O Edition 2 | `monza` | Libra Colour |
-| | | `spaBW` / `spaColour` | Clara BW / Clara Colour |
+| `kobo3` | Touch (early) | `freescale` and `mx50-ntx` paths, including E60610 | Legacy MXCFB, trace only |
+| `kobo4` | Touch, Glo, Mini, Aura HD | MX50, E60610D, E606B0, E50610, E606C0 | Legacy MXCFB, trace only |
+| `kobo5` | Aura, Aura H2O | MX50, E606F0B, E606G0 | Legacy MXCFB, trace only |
+| `kobo6` | Glo HD, Touch 2.0, Aura ONE, Aura Edition 2 v1, Aura H2O Edition 2 v1 | MX6SL, E60Q90, E70Q00, E60QL0, E60QM0A/B | Legacy MXCFB, trace only |
+| `kobo7` | Clara HD, Aura Edition 2 v2, Aura H2O Edition 2 v2, Libra H2O, Forma, Nia | MX6SLL, E60K00, E60QL0, E60QM0, E70K00, E80K00. Nia uses MX6ULL, E60U20 | MXCFB, best effort |
+| `kobo8` | Elipsa, Sage | B300, EA0P10 A, E80P00 A/C/D | Allwinner, best effort |
+| `kobo9` | Libra 2 | MX6SLL, E70K10 | MXCFB, best effort |
+| `kobo10` | Clara 2E | MX6SLL, E60K20 | MXCFB, best effort |
+| `kobo11` | Elipsa 2E | MT8113T, EA0T00 A | HWTCON, best effort |
+| `kobo12` | Clara BW, Clara Colour | MT8113T, E60T00 D/E, CFA OFF or ON | HWTCON, supported |
+| `kobo13` | Libra Colour | MT8113T, E70T00 A/C | HWTCON, supported |
+| `kobo14` | Clara BW (TPV) | MT8113T, E60V00 D, OFF | HWTCON, supported model, different kernel |
 
-The three `KoboScreenMTK` configs line up with the four MediaTek platforms: Condor is `kobo11`, Monza is `kobo13`, Spa is `kobo12` and `kobo14`. The two builds do not carry the same MediaTek backend: the 4.38 `libkobo` has only the Condor config, and no `KoboScreenMTK::idToWaveform` or `KoboScreenMTK::waveformModeFromQt`; the Spa and Monza configs and both of those functions exist only in the 4.45 build.
+The Clara BW and Clara Colour share a package on `kobo12`. Its kernel payload also appears in `kobo13`. The TPV Clara BW has its own payload. The Libra 2 package has one E70K10 kernel and several device trees. Board names alone do not identify the fitted power controller or explain differences in page turns.
 
-**A model can hold several device ids.** The table lists the Forma under both `377` and `380`, the Libra Colour under `390` and `394`, and the Clara BW under `391` and `395`. Firmware distribution mostly uses one id per model, which is why an id seen here may not appear in a firmware listing. `395` is the exception: it is the P365 Clara BW, and it has a channel of its own (`kobo14`). Note also that the name stored here is not always the retail name: ids `375` and `379` are both stored as "Kobo Aura" but sell as the Aura Edition 2.
+The mod selects its code by the observed request number. The Reading settings row shows a plain switch for HWTCON, including the Elipsa 2E, even though that model is best effort. It adds a caution for the 72-byte MXCFB and Allwinner interfaces. A legacy or undetected interface can show as unsupported. A missing hook can affect one direction or feature independently. The row does not certify that the animation works on this reader.
 
-**Some retail models ship on two different SoCs.** These are the cases where one product name covers two platforms, which Kobo itself distinguishes by the 7th digit of the serial number:
+### Update interfaces
 
-| Model | id | Platform | SoC |
+| Interface | Send request | Wait requests used by the mod | Release |
 |---|---|---|---|
-| Aura Edition 2 v1 | `375` | `kobo6` | i.MX6SL |
-| Aura Edition 2 v2 | `379` | `kobo7` | i.MX6SLL |
-| Aura H2O Edition 2 v1 | `374` | `kobo6` | i.MX6SL |
-| Aura H2O Edition 2 v2 | `378` | `kobo7` | i.MX6SLL |
-| Touch A/B | `310` | `kobo3` | i.MX50 |
-| Touch C | `320` | `kobo4` | i.MX50 |
+| HWTCON | `0x4024462e` (36 bytes) | Submission `0x40044637`, completion `0xc008462f` | Can sweep |
+| MXCFB | `0x4048462e` (72 bytes) | Completion `0xc008462f` if configured | Can sweep |
+| MXCFB legacy | `0x4044462e` (68 bytes) or `0x4040462e` (64 bytes) | Recognises `0x4004462f` | Trace only |
+| Allwinner disp2 | `0x406` | Frame sync `0x4014` | Can sweep |
 
-For the two Edition 2 models this crosses the boundary that decides whether the mod can run at all: `kobo6` takes the 68-byte update struct with the 4-byte wait, `kobo7` takes the 72-byte struct with the 8-byte wait. A model name therefore does not identify the display hardware, and neither does the SoC identify the waveform behaviour, since board revisions vary underneath both. This is why the mod detects the driver interface at run time instead of keeping a model list.
+The [shared offsets](src/driver_common.h) for HWTCON and MXCFB are top, left, width, height, waveform, mode and marker at bytes 0, 4, 8, 12, 16, 20 and 24. HWTCON puts flags at 28 and dither at 32. The 72-byte MXCFB request puts temperature at 28, flags at 32, dither at 36 and quantisation at 40. The mod does not decode MXCFB dither, so zero in that trace is a placeholder. The same request number can have another meaning on another interface. On Libra 2, `0x40044637` sets the temperature update period.
 
-Decoding the `movw`/`movt` pairs that build the ioctl numbers in `libkobo.so` shows Kobo's userspace issues **three** different update commands. The struct size is encoded in the ioctl number itself, so it also states the layout each one expects:
+An encoded size does not prove what the kernel copies. For example, the Aura and Aura H2O sources use the size of the 68-byte structure in the handler for the 64-byte command. The 4.38.23852 legacy Nickel path uses the 68-byte command. Do not infer a 64-byte-only device from an isolated constant.
 
-| Command | ioctl | Update-struct size | Handled by the mod |
-|---|---|---|---|
-| `HWTCON_SEND_UPDATE` | `0x4024462E` | 36 bytes | yes |
-| `MXCFB_SEND_UPDATE` (older) | `0x4044462E` | **68 bytes** | **no** |
-| `MXCFB_SEND_UPDATE` (current) | `0x4048462E` | 72 bytes | yes |
-| `*_WAIT_FOR_UPDATE_COMPLETE` | `0xC008462F` | 8 bytes | yes |
-| `*_WAIT_FOR_UPDATE_COMPLETE` (older) | `0x4004462F` | 4 bytes | no |
-
-The forms differ only in trailing fields, and the offsets the mod reads (`waveform_mode` at 16, `update_mode` at 20, `update_marker` at 24) are the same in all of them, and `flags` is at 32 on every `mxcfb` generation (it is 28 on `hwtcon`, which is a different struct). The older ioctls are matched, decoded and logged; what keeps a release build from animating them is the `sweep_proven` flag on those rows, not a failed match.
-
-`libkobo` pairs those constants into two distinct NXP code paths, which the constants' positions in the binary make plain: the 68-byte send sits beside the 4-byte wait, and the 72-byte send sits directly beside the 8-byte wait. Unpacking every kernel (the i.MX6 ones are LZO-compressed inside the `zImage`) shows which platform answers to which:
-
-| Platform | Kernel | `SEND_UPDATE` accepted | `WAIT_FOR_UPDATE_COMPLETE` | Mod matches |
-|---|---|---|---|---|
-| `kobo3`, `kobo4` | Linux 2.6.35.3 | 68 only | | no |
-| `kobo5` | Linux 2.6.35.3 | **64 only** | | no |
-| `kobo6` | Linux 3.0.35 | 64, 68 | 4-byte | no |
-| `kobo7`, `kobo9`, `kobo10` | Linux 4.1.15 | 64, 68, **72** | 8-byte | **yes** |
-| `kobo11`, `kobo12`, `kobo13`, `kobo14` | Linux 4.9.77 | 36 (`hwtcon`) | 8-byte | **yes** |
-
-The i.MX6 kernels keep legacy handlers for all three sizes, so only `kobo6` and older are genuinely restricted. In the i.MX50 kernels the constants sit in a contiguous four-entry dispatch table, which is what distinguishes them from a chance byte match: on `kobo3` that table also shows `SET_WAVEFORM_MODES` taking 24 bytes, and on `kobo5` it takes 40, meaning `kobo5` has more waveform slots. That is the same boundary REAGL appears at.
-
-One inconsistency is unresolved: `kobo5` accepts only the 64-byte form, but `libkobo` contains no 64-byte constant. Either Nickel reaches that panel another way, or the 64-byte call is built somewhere this scan does not reach.
-
-Two other capability signals come out of the kernels. `kobo3` and `kobo4` have **no REAGL waveform support at all**; it first appears in `kobo5` and is present in every platform after it. Dithering support first appears in `kobo6`. A band sweep depends on a flashless greyscale waveform, so the i.MX50 Touch, Glo, Mini and Aura HD are the least likely candidates for the animation regardless of the ioctl work.
-
-### What the firmware does not answer
-
-The firmware settles the *interface*: which ioctl to send, how big the struct is, and where the fields sit. It does not settle the *behaviour* the animation depends on.
-
-- **Which waveform id a reading page turn actually uses on each i.MX device.** On the 4.45 MediaTek build this is recoverable, because that `libkobo` contains `KoboScreenMTK::idToWaveform` and `KoboScreenMTK::waveformModeFromQt`. The 4.38 build that serves the Elipsa 2E has neither, so the waveform ids its page turns use are not confirmed from firmware either. The NXP backend has **no equivalent**: there is no `waveformModeFromQt`, no id-to-name table, and no waveform name strings anywhere in `libkobo`. The sweep gate (`nds_wf_sweepable`) is built on exactly this knowledge, so it cannot be derived for the older devices from firmware alone.
-- **Waveform timing.** How long a waveform takes on a given panel decides the band count and `nds_delay_us`. Nothing in the firmware states it.
-- **Whether a swept band looks right.** Panel and waveform-file behaviour, not code.
-- **Why `kobo5` accepts only the 64-byte update struct when `libkobo` never builds that constant.** The ioctl sizes are settled for every other platform.
-
-These are the values the existing devices were tuned from, and they were all obtained from on-device logs. Broadening support needs the same evidence from the older hardware, which is what `nds_mode:observe` exists to collect.
-
-## Device support
-
-**Officially supported: the modern MediaTek (`hwtcon`) devices.** These are the Kobo Clara BW, Clara Colour and Libra Colour, and they are what the animation is built and tested for. The Elipsa 2E is the same interface and the same update ioctl, but it runs on the older 4.38 `libkobo`, whose MediaTek backend is a different build from the one the tested devices use, and nobody has run the mod on it, so it is listed as best-effort rather than supported. The current i.MX (`mxcfb`) interface is still driven best-effort, which covers more devices than it once did: the Libra 2 and Clara 2E, and also the whole `kobo7` group (Clara HD, Forma, Nia, Libra H2O and the Edition 2 v2 boards), which issue the identical ioctl. The Reading-settings entry reflects this in three tiers: a supported (`hwtcon`) device shows a plain on/off row; a best-effort device (current `mxcfb`, or `sunxi`) keeps the on/off row but adds a caution that it may not work; anything else shows an *Unsupported* label in place of the toggle.
-
-The **Release** column is what a published build does. **Developer** is the `NDS_PRERELEASE=1` build, which animates every interface the mod can decode so untested hardware can be evaluated; it is not published. *Tested by author* = personally run on the hardware.
-
-| Device | Chipset | Interface | Release build | Developer build | Tested by author |
-|---|---|---|---|---|---|
-| **Clara BW** | MediaTek MT8113T | hwtcon (mono) | ✅ Supported | ✅ Animates | ✅ Yes |
-| **Clara Colour** | MediaTek MT8113T | hwtcon (Kaleido) | ✅ Supported | ✅ Animates | ✅ Yes |
-| **Libra Colour** | MediaTek MT8113T | hwtcon (Kaleido) | ✅ Supported | ✅ Animates | ✅ Yes |
-| **Elipsa 2E** | MediaTek MT8113T | hwtcon (mono) | ⚠️ Best effort (untested) | ✅ Animates | ❌ No |
-| **Libra 2** | NXP i.MX6SLL | mxcfb (72) | ⚠️ Best effort | ✅ Animates | ❌ No |
-| **Clara 2E** | NXP i.MX6SLL | mxcfb (72) | ⚠️ Best effort | ✅ Animates | ❌ No |
-| **Clara HD** | NXP i.MX6SLL | mxcfb (72) | ⚠️ Best effort | ✅ Animates | ❌ No |
-| **Forma** | NXP i.MX6SLL | mxcfb (72) | ⚠️ Best effort | ✅ Animates | ❌ No |
-| **Libra H2O** | NXP i.MX6SLL | mxcfb (72) | ⚠️ Best effort | ✅ Animates | ❌ No |
-| **Aura Edition 2 v2** | NXP i.MX6SLL | mxcfb (72) | ⚠️ Best effort | ✅ Animates | ❌ No |
-| **Aura H2O Edition 2 v2** | NXP i.MX6SLL | mxcfb (72) | ⚠️ Best effort | ✅ Animates | ❌ No |
-| **Nia** | NXP i.MX6ULL | mxcfb (72) | ⚠️ Best effort | ✅ Animates | ❌ No |
-| **Glo HD, Touch 2.0, Aura ONE** | NXP i.MX6SL | mxcfb (68) | ❌ Logs only | ✅ Animates (REAGL turns) | ❌ No |
-| **Aura Edition 2 v1, Aura H2O Edition 2 v1** | NXP i.MX6SL | mxcfb (68) | ❌ Logs only | ✅ Animates (REAGL turns) | ❌ No |
-| **Aura, Aura H2O** | NXP i.MX50 | mxcfb (64) | ❌ Logs only | ✅ Animates (REAGL turns) | ❌ No |
-| **Touch, Glo, Mini, Aura HD** | NXP i.MX50 | mxcfb (68) | ❌ Logs only | ❌ Never (no REAGL waveform) | ❌ No |
-| **Elipsa** | AllWinner B300 | sunxi (`DISP_EINK_UPDATE2`) | ⚠️ Best effort | ✅ Animates | ✅ Yes |
-| **Sage** | AllWinner B300 | sunxi (`DISP_EINK_UPDATE2`) | ⚠️ Best effort | ✅ Animates | ❌ No |
-
-Every row can log, including the ones that never animate, which is what makes the untested rows resolvable. In a release build that needs `nds_log:1` or `nds_mode:observe`; the developer build traces from the first boot.
-
-The "officially supported" test is the driver family, not the model: the mod treats the modern `hwtcon` interface as supported, and the current `mxcfb` and `sunxi` interfaces as unofficial best-effort. A released build sweeps those three; the legacy `mxcfb` structs are decoded and logged but never animated, and an unrecognised interface is left alone entirely (no animation, no risk).
-
-**The legacy i.MX interfaces are recognised but not driven.** The `mxcfb68` and `mxcfb64` rows in the platform table cover the i.MX6SL and i.MX50 devices. They exist so the mod can decode and log that hardware, which is what turns a silent unknown device into a usable report. In a released build it never animates there and the settings row reports the device as unsupported, and there is **no configuration key to override that**: an interface nobody has verified a page turn on is simply not supported, and no amount of config should be able to argue otherwise. The developer build (`NDS_PRERELEASE=1`) is the only thing that animates them, because establishing whether the wipe is viable is what that build is for.
-
-Where those interfaces do animate, the sweep test is narrowed to REAGL and REAGLD only. That is deliberate: the i.MX50 kernels of the Touch, Glo, Mini and Aura HD carry no REAGL waveform at all, so those devices exclude themselves by what they emit and need no model list. The same 68-byte ioctl serves both the i.MX6SL (which has REAGL) and those i.MX50 boards (which do not), so the ioctl number alone cannot separate them, but the waveform can.
-
-**Colour devices (Kaleido): how colour pages are skipped.** The strip-by-strip sweep can distort a *colour* page (the CFA colour conversion needs the whole frame), so colour pages must full-refresh instead of sweeping. The mod discriminates colour from B&W by the update's **waveform id**, not the CFA flag field. This was settled by reverse-engineering `libkobo` (Libra Colour, fw 4.45.23697):
-
-- `KoboScreenMTK::handleAutoWfm(QRect, flags, hwtcon_update_data&)` resolves the waveform per render, calling `KoboScreenMTK::fbIsGray(QRect)`, Nickel's own per-region grayscale test. Grey content gets a **greyscale** waveform (`GLR16`=4 / `GL16`=3); non-grey content gets a **colour** waveform (`GCC16`=10 / `GLRC16`=11 / `GCK16`=8 / `GLKW16`=9). The id→name table is `KoboScreenMTK::idToWaveform`.
-- The CFA colour-mode field (`HWTCON_FLAG_CFA_FLDS_MASK`/`0x7f00`) is a **device** property, not a content one: on-device logs show it set (mode G2, `flags=0x600`) on *every* reader update including B&W text, which is why the earlier field-based skip suppressed all animation.
-- In the reader's **Dark Mode** the grey test still holds (a dark page is greyscale), but the waveforms shift to their dark counterparts: a reading turn is `GLKW16` (id 9, "REAGL DARK") and a full-flash is `GCK16` (id 8), the dark equivalents of `GLR16` and `GC16`. Confirmed on-device (Clara BW and Clara Colour).
-
-So `nds_wf_sweepable` sweeps the greyscale reading turns: `GL16`/`GLR16` in day mode, plus `GLKW16` in Dark Mode. That test skips colour pages, the `GC16`/`GCK16` flashes, `AUTO`(257), and `A2`/`DU` menu updates, and because those are also the waveforms the home screen and menus use, it doubles as the reader-context guard (returning to the home screen never gets swept). On a mono panel (mxcfb, no CFA) the reading waveform varies by board revision: on-device logs show one Libra 2 turning with REAGL(6) and an older board with GLKW16(10), while both use AUTO(257)/DU for menus/toolbars and GC16 / full-screen AUTO for flashes. So the i.MX gate sweeps the flashless greyscale reading set (GL16=5, REAGL=6, REAGLD=7, GLKW16=10 in i.MX numbering) and rejects everything else, so menus and the toolbar never sweep. The animation is best-effort here: a REAGL board looks great, a GLKW16 board renders band-by-band and is slow, so the i.MX devices are not officially supported and the settings entry warns the mod may not work as expected on some revisions and can be turned off. Swept strips still set `HWTCON_FLAG_CFA_SKIP` to avoid per-region seams (`nds_debug_cfa_skip`); `nds_debug_sweep_any_waveform:1` bypasses the allowlist for experiments.
-
-**Trying an untested device:** create a config with `nds_mode:observe` before the first reboot; it changes nothing and logs the ioctl stream. Confirm the log shows a platform (`[hwtcon]`/`[mxcfb]`) and `turn:` lines, then remove the line (or set `sweep`). An e-ink ioctl the mod does not drive is logged as an `UNKNOWN` line carrying the decoded request, so a device on an unhandled interface still produces a usable report rather than an empty log.
-
-**Interface discovery (`ioctl-scan`).** Whenever tracing is on, the first sighting of each distinct ioctl request number is logged once, with no filtering on the `'F'` magic the rest of the tracing uses. That matters for a platform the mod does not model at all: a `sunxi` device would otherwise produce nothing, because its e-ink commands carry no `'F'` magic. A reading session costs a handful of `ioctl-scan:` lines and names every command the device actually issues. The argument is never dereferenced, since an unrecognised request carries no size to trust.
-
-**The prerelease diagnostics build.** `./build.sh clean all strip koboroot NDS_PRERELEASE=1` produces a variant meant to be handed to owners of untested hardware. It animates every recognised e-ink interface (not only the ones with page-turn evidence) and traces from the first boot, so a tester only has to read a book normally and send back `nickel-dissolve.log` plus a note on whether the wipe looked right. Its startup block labels itself, so a report from it is never mistaken for a report about a release. It is not for general release: on hardware with no page-turn evidence the animation may look wrong.
-
-### What the prerelease build is expected to do, per device
-
-Predictions, not results. This is what the hardware map implies should happen, and the point of the build is to find out where it is wrong. Every row produces a log either way, including the rows expected to show no animation.
-
-| Device | Platform | Interface | Expected outcome |
-|---|---|---|---|
-| Clara BW, Clara Colour | `kobo12` | `hwtcon` | Works. Tested by the author |
-| Libra Colour | `kobo13` | `hwtcon` | Works. Tested by the author |
-| Elipsa 2E | `kobo11` | `hwtcon` | Should work. Same controller and same ioctl as the tested devices, but its 4.38 `libkobo` carries an older MediaTek backend than the 4.45 one those run, so the waveform ids of its page turns are unconfirmed. Nobody has run it |
-| Libra 2 | `kobo9` | `mxcfb` (72) | Runs today, best effort. Quality varies by board revision |
-| Clara 2E | `kobo10` | `mxcfb` (72) | Runs today, best effort. Same as the Libra 2 |
-| Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2, Aura H2O Edition 2 v2 | `kobo7` | `mxcfb` (72) | Should behave like the Libra 2. These use the identical ioctl and struct, so they are already picked up by the **current release** too, which the older table above does not say |
-| Glo HD, Touch 2.0, Aura ONE, Aura Edition 2 v1, Aura H2O Edition 2 v1 | `kobo6` | `mxcfb68` | The most promising new ground. REAGL exists on this kernel, and the struct is one field away from the working one. Most likely to animate |
-| Aura, Aura H2O | `kobo5` | `mxcfb64` | Uncertain. REAGL exists, but this is the only interface whose field offsets were never confirmed anywhere, and `libkobo` contains no 64-byte call at all |
-| Touch, Glo, Mini, Aura HD | `kobo3`, `kobo4` | `mxcfb68` | **No animation expected.** These kernels have no REAGL waveform, so the sweep test rejects every turn. They still log, which is how the prediction gets checked |
-| Sage, Elipsa | `kobo8` | `sunxi` | **Confirmed working on an Elipsa.** The Sage shares the interface and should behave the same, untested |
-
-The two rows worth watching are `kobo6` (should work, and would roughly double the device count) and `kobo5` (rests on an unverified assumption). The `kobo3` / `kobo4` row is a deliberate negative prediction: if those devices *do* animate, the REAGL reasoning is wrong and the allowlist needs revisiting.
-
-**The AllWinner `sunxi` devices needed a second update model, and now have one.** The Sage and Elipsa do not use the `mxcfb`-style interface. `libkobo` opens `/dev/disp` and `/dev/ion` and builds `disp_layer_config2` structures, so `KoboScreenAllWinner` drives the panel through the AllWinner disp2 layer API. Decoded on an Elipsa (fw 4.38.23697) and cross-checked against the `libkobo` disassembly:
-
-```
-Disp::flush(const QRect&, int, ulong)  ->  ioctl(fd, 0x406,  ulong ubuffer[8])   DISP_EINK_UPDATE2
-Disp::waitFor(int)                     ->  ioctl(fd, 0x4014, buf)  buf[0] = frame id
-```
-
-Nickel prepares eight words. The Kobo disp2 driver copies seven words (28 bytes) for both commands. For an update, `ubuffer[0]` points to a 16-byte `QRect` with inclusive left, top, right and bottom coordinates. `ubuffer[2]` holds the flush mode. `ubuffer[4]` points to the word that receives the frame ID.
-
-The sweep uses `process_vm_readv` on its own process to copy the seven words and the rectangle, even when logging is off. If either read fails or returns fewer bytes, the original request passes through. Each band changes only the local rectangle and mode. The driver still uses Nickel's layer, frame ID and rotation pointers. The mod supplies a seven-word buffer for each wait, with the frame ID in the first word.
-
-Three things differ from every other platform, and each was learned the hard way:
-
-- **The waveform cannot gate the sweep.** The mode alone does not identify a page turn. The sweep requires an armed turn and a rectangle at least 512 pixels wide and 512 pixels high.
-- **The band mode must be set explicitly.** Reusing the turn's own mode meant reusing `EINK_GC16_MODE` (`0x04`), the full black flash, so the first attempt flashed once per band and looked broken. The bands are forced to `0x420`, a flashless regional mode the device itself uses for status-bar redraws.
-- **Every band must be waited on.** The update ioctl returns the frame id, and without waiting on each one the driver silently drops bands. The per-band wait also paces the sweep, so no artificial delay is needed.
-
-Bands are wider here than anywhere else (0.69 in against 0.354 in), because a band costs a full completion-waited refresh on an older controller driving a large panel. That gives an Elipsa 9 bands and a Sage 7. The figure is set from what reads well on the hardware rather than derived.
-
-**Why widening the platform table does not widen the risk.** Matching on the ioctl number is what keeps this safe, because the number encodes the size of its own argument. When the mod copies `plat->size` bytes out of the update Nickel passed, it is copying a struct whose length the kernel already agreed to, so a new row cannot read or write past the caller's buffer. The specific properties that hold on the legacy rows:
-
-- **No waveform is ever invented.** `def_strip_wf` is 0 on every i.MX row, so each band reuses the waveform the device itself chose for that page. The mod never names a waveform id the hardware did not already ask for.
-- **Nothing outside the update struct is touched.** No waveform data, no VCOM, no temperature, no PMIC register. The mod issues the same kind of partial update the device already uses for menus and toolbars.
-- **`flags` is never written on i.MX.** That write is guarded by `cfa_skip`, which is zero on every mxcfb row, so the one field whose offset is unconfirmed on the 64-byte struct is only ever read, and only for a log line.
-- **A rejected update is a skipped band, not a failure.** A strip the driver refuses returns an error and is stepped over; if the final marker never lands, the original full update is resubmitted so Nickel's wait always resolves.
-- **The cold-wake sliver is off unless configured.** `nds_prewarm_ms` defaults to 0, so the 2-pixel lead-in, the one update whose geometry an older EPDC might reject on alignment grounds, never runs by default.
-
-The worst outcome remains the one the mod was designed around: a frame that looks wrong until the next refresh fixes it. There is no path that writes hardware configuration.
+Allwinner uses `/dev/disp`. Nickel supplies eight 32-bit words. The driver reads the first seven for both update and wait commands. On update, word 0 points to the inclusive rectangle, word 1 is the layer count, word 2 holds the mode and flags, word 3 points to the layers, word 4 points to the result and word 5 points to rotation. The driver also reads word 6. The mod copies the seven words and the rectangle, with or without verbose logging. If the copy fails, it passes the update through. For each strip it changes its own copy and keeps Nickel's layer, result and rotation pointers. The mod uses the ioctl return value for each strip's wait. Nickel reads the pointed result. The driver can leave that result unchanged on a zero return.
 
 ## Build
 
-```sh
-./build.sh                                            # → KoboRoot.tgz  (podman + ghcr.io/pgaskin/nickeltc)
-./build.sh clean all strip koboroot NDS_PRERELEASE=1  # → the diagnostics build (see Device support)
-```
+Run `./build.sh` to create `KoboRoot.tgz` for Kobo 4.x. The [symbol checker](test/syms/main.go) covers a list of individual builds. Symbol presence alone cannot establish a minimum working firmware version or verify a display driver.
 
-Copy `KoboRoot.tgz` to the device's `.kobo/`, eject, and reboot. The animation is on after that
-reboot, no configuration needed.
+Use `./build.sh clean all strip koboroot NDS_PRERELEASE=1` for the diagnostic build. It enables tracing unless the mod is off and allows legacy MXCFB candidates. By default those still need a pending turn, a large rectangle, partial mode and waveform 6 or 7. A matching number does not prove the device supports the intended waveform. Use observe mode to collect evidence first.
+
+## Firmware and driver references
+
+For the package map, compare the kernel files under `upgrade/` with `KoboRoot.tgz` members `./etc/init.d/rcS` lines 3–16 and 87–112, `./bin/kobo_config.sh` lines 10–18 and 46–75, and `./etc/init.d/upgrade-wifi.sh` lines 35–80. An empty upgrade directory or an entry in a shared library is insufficient.
+
+The following addresses are hexadecimal virtual addresses in the named 4.x binaries under `KoboRoot.tgz/./usr/local/Kobo/`. The mod looks up symbols independently of these addresses.
+
+| Build and file | What to check |
+|---|---|
+| 4.46.23852 `libnickel.so.1.0.0` | Hybrid text and image regions at `0xf9fc78–0xfa01ac`, refresh decisions at `0xfa05b8–0xfa07d2`. |
+| 4.46.23852 `platforms/libkobo.so` | `KoboScreenMTK::handleAutoWfm` at `0x262f0–0x265a4`. The dark branch stores 9 at `0x26322–0x26324`. The grey check at `0x2658a` selects 4 or 11. |
+| 4.46.23852 `platforms/libkobo.so` | The tracked MediaTek path can wait for the preceding marker's completion at `0x27300–0x27320` before sending at `0x26f18`. Later waits at `0x27ed6–0x27f02` use submission. The override path at `0x26d74–0x26dae` can ask about a projected marker before sending the batch. |
+| 4.38.23852 `platforms/libkobo.so` | MediaTek completion waits at `0x210a4–0x210c6` and `0x220c4–0x220ec`. NXP sends at `0x16980` and `0x17c98`, waveform choices at `0x17f98–0x17ff2`. Allwinner `Disp::flush` at `0x1ab1c–0x1abae`, frame wait at `0x1a574`. |
+
+### Public sources
+
+Kobo publishes compressed source archives. For a split archive join the parts in filename order before extracting it. The paths and line numbers below refer to files inside the named archive. These are driver sources. They can differ from the code in a shipped kernel.
+
+- [Libra Colour](https://github.com/kobolabs/Kobo-Reader/tree/7a762964e7fa71ad8e8df50dd1b6eee721a43217/hw/mt8113-libraC_vision7), `kernel.tar.zst.part-aa` and `part-ab`. Under `linux/v4.9/`, see `include/linux/hwtcon_ioctl_cmd.h` lines 38, 61–76, 118–142 and 180–197 for CFA, IDs, layout and commands. Under `drivers/misc/mediatek/hwtcon/`, see `hwtcon_fb.c` lines 388–437 and 527–575 for remapping and ignored requests.
+  - Night mode and slots in the same driver directory are in `hwtcon_fb.c` lines 745–755, 802–812 and 1571–1576, `hwtcon_core.c` lines 642, 887–910 and 1857–1895, and `hal/hwtcon_wf_lut_config.c` lines 102–190 and 833–869.
+  - See `hwtcon_def.h` line 129 for the timeout and `hwtcon_core.c` lines 731–743, 761–862, 2115–2142, 2230–2250 and 2284–2312 for idle power, waits, submission, trigger and CFA. In the 4.46.23852 `kobo13` kernel, compare submission at `0xc04df980` with slot selection at `0xc04df9b4`, power at `0xc04df9d0` and trigger at `0xc04dfa3c`.
+- [Elipsa 2E](https://github.com/kobolabs/Kobo-Reader/tree/7a762964e7fa71ad8e8df50dd1b6eee721a43217/hw/mt8113-elipsa2e), `kernel.tar.bz2.partaa` and `partab`. See `kernel/linux/v4.9/include/linux/hwtcon_ioctl_cmd.h` lines 41–55, 103–120 and 159–175. Its waveform list omits the Libra Colour header's IDs 10 and 11.
+- [Libra 2](https://github.com/kobolabs/Kobo-Reader/tree/7a762964e7fa71ad8e8df50dd1b6eee721a43217/hw/imx6sll-libra2), `kernel.tar.bz2`. See `kernel/include/uapi/linux/mxcfb.h` lines 77–82, 96–101, 127–184 and 273–287. In `kernel/drivers/video/fbdev/mxc/mxc_epdc_v2_fb.c`, see lines 204–216 for IDs, 4331–4417 for merging, 5254–5307 and 7410–7510 for remapping, 5661–5729 for completion and 5837–5966 for request handling.
+- [Aura](https://github.com/kobolabs/Kobo-Reader/tree/7a762964e7fa71ad8e8df50dd1b6eee721a43217/hw/imx507-aura), `linux-2.6.35.3.bz2`. Compare `include/linux/mxcfb.h` lines 93–126 and 166–168 with `drivers/video/mxc/mxc_epdc_fb.c` lines 3904–3936. In the [Aura H2O](https://github.com/kobolabs/Kobo-Reader/tree/7a762964e7fa71ad8e8df50dd1b6eee721a43217/hw/imx507-aurah2o) archive `linux-2.6.35.3.tar.bz2`, see `linux-2.6.35.3/drivers/video/mxc/mxc_epdc_fb.c` lines 4071–4082.
+- [Elipsa](https://github.com/kobolabs/b300-elipsa/tree/36be98aa797ac833ce7c59e0dc70734dd5e99a3a), `elipsa.tar.bz2.part00` through `part43`. Under `linux-4.9/`, see `include/video/sunxi_display2.h` lines 906–919. Under `drivers/video/fbdev/sunxi/disp2/disp/`, see `dev_disp.c` lines 3072–3102, 3336–3392 and 3919–3934 for the seven-word read, update and wait, `de/include.h` lines 1396–1401 and 1464–1500 for geometry and GL16, `de/disp_eink.h` line 28 for the regional bit, and `de/disp_eink_manager.c` lines 3131–3157 for frame ID checks.
+- [Sage](https://github.com/kobolabs/b300-sage/tree/892d4a319b2424fbd7db41f479e5373232030e7e), `sage.tar.bz2.part00` through `part43`. Under `linux-4.9/drivers/video/fbdev/sunxi/disp2/disp/`, see `dev_disp.c` lines 3191–3203, 3437–3493 and 4020–4035, `de/disp_eink.h` line 28 and `de/eink_pipeline_manager.c` lines 5002–5069. The 4.38.23852 Elipsa kernel's active-list search resembles this Sage source more closely than the published Elipsa implementation.
+
+The [NXP i.MX 6SLL Applications Processor Reference Manual, Rev. 0, chapter 19, pages 753–758](https://datasheets.pl/elementy_czynne/IC/I/I-MX-6SLL.pdf#page=753) explains rectangle size, full and partial modes, collisions, working-buffer completion and concurrent updates. The [NXP i.MX Linux Reference Manual, L5.4.47_2.2.0, pages 170–172](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/imx-processors/167607/1/i.MX_Reference_Manual.pdf#page=170) describes the Linux update schemes, requests, markers and power-down delay. For the byte layout, use Kobo's header. The example on page 172 lists `left` before `top`. Kobo's Libra 2 header places `top` first. These NXP references apply to i.MX. The MediaTek details above come from Kobo's software.

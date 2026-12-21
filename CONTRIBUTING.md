@@ -1,60 +1,81 @@
 # Contributing to NickelDissolve
 
-Technical guide for building, testing, and changing the mod. For how the wipe actually works (the per-interface drivers, waveform/CFA handling, per-device defaults, and every `nds_debug_*` key), read [ABOUT.md](ABOUT.md), the technical companion to the (deliberately non-technical) README. 
-
-These mods follow the shared conventions in [NickelGuidance](https://github.com/nicoverbruggen/NickelGuidance), which may not be available at the time of publishing.
+The [README](README.md) covers installation and use. [ABOUT.md](ABOUT.md) describes the display drivers, page-turn rules and configuration. The project follows the shared [NickelGuidance](https://github.com/nicoverbruggen/NickelGuidance) conventions where available.
 
 ## Building
 
-Needs [podman](https://podman.io) (or Docker); the ARM cross-toolchain runs in a container, so your host never needs it:
+Run the following from a shell with Git, Bash, Podman and a compatible `tar`. Start Podman first. The [build script](build.sh) calls `podman` directly and uses macOS tar options including `--no-mac-metadata`. On other hosts, check that your tar accepts those options or use the [CI build](.github/workflows/build.yml) in the NickelTC image.
 
 ```sh
-git clone --recursive https://github.com/nicoverbruggen/NickelDissolve # --recursive: NickelHook is a submodule
+git clone --recursive https://github.com/nicoverbruggen/NickelDissolve.git
 cd NickelDissolve
-./build.sh # make clean all strip koboroot in ghcr.io/pgaskin/nickeltc:1.0
+./build.sh
 ```
 
-This produces `KoboRoot.tgz` at the repo root. `./build.sh <targets>` passes other make targets through; `NICKELTC_IMAGE` overrides the toolchain image.
+For an existing checkout, run `git submodule update --init --recursive` to get the pinned NickelHook revision. No separate ARM toolchain or Qt installation is needed on the host.
 
-Version stamping: NickelHook.mk bakes `git describe --tags --always --dirty` into `NH_VERSION`: the git **tag** when you're on one, otherwise a **commit hash**. `build.sh` keeps `.git` out of what it sends the container, so it reads the version on the host and passes it to make. A local build is stamped like a CI one, with `-dirty` when the tree has uncommitted changes. Outside a checkout there is no version and the logger falls back to `dev`. CI (checkout with `fetch-depth: 0`) produces the authoritative artifacts.
+By default the script runs `make clean all strip koboroot` in `ghcr.io/pgaskin/nickeltc:1.0`. Set `NICKELTC_IMAGE` to override the image. Arguments to `./build.sh` replace the default make targets. The script copies back `KoboRoot.tgz` and `src/libnickeldissolve.so` only if both exist in the container. Temporary archives go in `tmp/build/`.
 
-## Testing on a device
+For a private diagnostic build, run `./build.sh clean all strip koboroot NDS_PRERELEASE=1`. This relaxes the restriction on older i.MX display interfaces and enables tracing unless the mode is off. The gesture and refresh filters still apply. The output filenames are the same as for a release build. Do not publish this package.
 
-1. Copy `KoboRoot.tgz` into the Kobo's hidden `.kobo` folder over USB.
-2. Eject and reboot; the firmware installs it and deletes the tgz.
-3. The mod's folder is `KOBOeReader/.adds/nickel-dissolve/` (`doc`, `uninstall`, and once it
-   logs, `nickel-dissolve.log`). There is no shipped config file; the built-in defaults apply
-   until you create one.
+The script runs `git describe --tags --always --dirty` on the host and passes the result to make. Builds can show a tag, a tag with a commit distance and hash, or a hash, with a possible `-dirty` suffix. Without a version the log uses `dev`. CI checks out the full history and runs make directly.
 
-**Boot safety / recovery**: NickelHook's failsafe (`failsafe_delay = 3`) uninstalls the mod if Nickel crashes within ~3 s of boot. Power off within that window to recover a bad build. Deleting the `uninstall` file in the mod folder and rebooting also removes it.
+## Package and device checks
 
-## Logs & debugging
+Run `tar -tvzf KoboRoot.tgz`. The default archive contains these three files.
 
-The mod logs to `KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log` (and to syslog via `nh_log`, viewable with `logread` on a shell-enabled device). Every message carries the mod version; the startup block logs the mod version, the firmware version, and the resolved settings.
+| Path on the Kobo | Purpose |
+|---|---|
+| `/usr/local/Kobo/imageformats/libnickeldissolve.so` | ARM Qt 5 plugin |
+| `/mnt/onboard/.adds/nickel-dissolve/doc` | Settings and troubleshooting guide |
+| `/mnt/onboard/.adds/nickel-dissolve/uninstall` | Keep this marker installed unless removing the mod. |
 
-Logging is tied to the **mode** so a working device stays quiet:
+The archive includes no `config`. An upgrade leaves that file in place. Follow the [installation instructions](README.md#install). Use the same book, pages, firmware and display settings for a comparison.
 
-- In `nds_mode:sweep` (default), a successful sweep stays quiet. If a strip submission fails on HWTCON or MXCFB, the log records the driver, strip number in submission order, marker, waveform ID and `errno`.
-- `nds_log:1`: verbose page-turn / sweep traces (`SWEEP`/`SKIP`/`turn`, and the ioctl stream).
-- `nds_mode:observe` passes updates through without animation and logs the first 160 e-ink ioctls.
-- A malformed config turns verbose logging on for that boot automatically, so mistakes self-diagnose.
+1. Record the stock behaviour. Check forward and backward turns with taps, swipes and buttons where available. Include ordinary text, a scheduled flash, Dark Mode, a page with colour content where applicable, and a turn after a pause.
+2. Repeat in `sweep` mode. Check direction, missed bands and how the page looks after the sweep. Kobo may refresh separate areas of the same page. A normal refresh on some turns is expected.
+3. Check **Settings → Reading → Page Appearance**. Try the switch, turn a page, then restart and verify the saved mode. Also check the row with enlarged text. If absent, use `config` to change the mode.
+4. Save any logs and settings you need. [Remove the mod](README.md#remove) and check ordinary turns after restarting.
 
-On HWTCON, match a `final-strip` line to Nickel's `ioctl` wait by marker. Verbose mode traces up to 40 final strip waits and includes Nickel's waits in the first 160 e-ink ioctls. Each line shows the wait type, return code (`rc`) and `errno` on failure. `elapsed_us` measures time inside the wait ioctl in microseconds (-1 if unavailable). It does not measure when the panel visibly settles.
+A virtual reader can check startup, settings, file handling and the requests the mod makes. Check visible timing, colour, ghosting and behaviour after idle on a physical reader.
 
-The log is size-capped (256 KB) and rotates once to `nickel-dissolve.log.old`.
+### Startup and removal
+
+NickelHook temporarily renames the library with a `.failsafe` suffix during startup. After successful initialisation it schedules restoration of the original name after three seconds. If Nickel exits before restoration, the plugin may stay disabled on the next launch. This mechanism does not run the uninstall routine.
+
+Deleting `.adds/nickel-dissolve/uninstall` or creating `uninstall-now` in that folder requests removal when NickelHook next loads the plugin. The uninstall routine removes the mod's settings, guide, markers and logs, then tries to remove the empty folder. A `disabled-by-safety` file instead makes the display hook pass updates through. Check for its startup message if a recognised display stays inactive.
+
+## Logs and debugging
+
+Read `KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log` over USB. On a reader with shell access, `logread` can also show NickelHook messages. Review excerpts before sharing them. Logs can include board information, parsed configuration values and touch coordinates.
+
+- Startup normally logs the mod version, firmware when available and selected settings, even in `off` mode. The Reading settings switch writes its own messages.
+- In `sweep` mode, successful sweeps normally stay quiet. MediaTek and i.MX strip submission failures log the driver, strip number in submission order, marker, waveform ID and `errno`.
+- For animation traces, use `nds_mode:sweep` and `nds_log:1`. For comparison without sweeps, use `nds_mode:observe`. Remove debug overrides first. In particular, `nds_debug_force_bw:1` can still change MediaTek updates in observe mode.
+- Restart after editing `config` and reproduce the issue promptly. Some configuration errors detected at startup also enable verbose tracing. Unknown keys are ignored.
+- In observe mode the Reading switch can appear checked. Turning it off and on saves `sweep`, but the cached observe setting still prevents animation until restart.
+
+Look for `turn:`, `SWEEP`, `no-anim`, `SETTLE`, `COLD-SKIP` or `sunxi sweep` as applicable. The driver sends the bands directly, so the intercepted ioctl trace does not show every band. In MediaTek and i.MX `SWEEP` lines, `wf` identifies the incoming waveform and `band_wf` the requested override. A zero override reuses the incoming waveform. On MediaTek, 6 is `A2`, 8 is `GCK16` and 9 is `GLKW16`. On i.MX those numbers have different meanings.
+
+On MediaTek, match a `final-strip` line to Nickel's `ioctl` wait by marker. Verbose mode traces up to 40 final strip waits and includes Nickel's waits in the first 160 logged display ioctls with magic `F`. The entries show submission or completion, the return code (`rc`) and `errno` on failure. `elapsed_us` measures time inside the wait ioctl in microseconds (-1 if unavailable). It does not measure when the panel visibly settles.
+
+The file logger checks the size at its first write. If the file already exceeds 256 KiB, it tries to rename it to `nickel-dissolve.log.old`. The active log can grow beyond that threshold.
 
 ## Firmware compatibility
 
-Every hooked or resolved `libnickel` symbol carries a `//libnickel <first> <last|*> <symbol>` annotation: the two page-turn sinks (`ReadingView::goToNextPage` / `goToPrevPage`), the settings-page constructor and `TouchCheckBox`, and `Device::getCurrentDevice` / `Device::hasColorDisplay`. The `test/syms` checker (CI job `syms`, also runnable locally with Go: `cd test/syms && go build -o ../../test.syms . && cd ../../src && ../test.syms`) verifies them against ~70 real firmware dumps (4.6 → 4.45). The e-ink `ioctl` hook lives in `libkobo.so` and is matched at runtime by ioctl number, so it isn't covered by that checker. An unrecognised platform simply passes through untouched.
+This package targets Kobo 4.x with Qt 5. There is no verified minimum firmware version. Check the [hook and symbol tables](src/nickeldissolve.cc) when adding firmware support. Keep the existing hooks and symbol lookups optional and check pointers before use.
 
-All hooks are `.optional = true` and null-checked at the use site: a missing symbol makes a feature inert, never fatal. Keep it that way. Targets Kobo **4.x** firmware only; 5.x (Qt 6 / Chromium) is out of scope and the mod stays inert there.
+The [symbol check](test/syms/main.go) reads `//libnickel <first> <last|*> <symbol>` annotations under `src`. To run it from the project root, use the Go version specified in [test/syms/go.mod](test/syms/go.mod) or a compatible toolchain. The check downloads test data from GitHub and skips unavailable archives that return HTTP 404.
 
-## Pull requests
+```sh
+(cd test/syms && go build -o ../../test.syms .)
+(cd src && ../test.syms)
+```
 
-- Add an entry to `CHANGELOG.md` under the heading for the version it will ship in, for any user-visible change (release notes are generated from it).
-- Annotate any new `libnickel` symbol with `//libnickel …`; CI verifies it.
-- State the device + firmware you tested on, and attach the relevant `nickel-dissolve.log` excerpt (the PR template asks for both).
+The check covers annotated symbols in selected versions of `libnickel`. It cannot verify the `libkobo` ioctl hook, private object layouts or display behaviour. Verify those separately.
 
-## Releases (maintainers)
+## Pull requests and releases
 
-Check that `CHANGELOG.md` has a complete `## vX.Y` section matching the tag name, tag the commit `vX.Y`, and push the tag. CI builds, extracts that section as the release notes, attaches `KoboRoot.tgz`, and fails if the CHANGELOG section is missing.
+Add a `CHANGELOG.md` entry for user-visible changes under the version that will ship them. Annotate new `libnickel` symbols. State what you checked, whether you used a physical reader or a virtual environment and what remains untested. Include the relevant log excerpt for changes to page turns.
+
+The [release workflow](.github/workflows/release.yml) starts when a tag matching `v*` is pushed. It extracts the text under the exact `## vX.Y` heading matching the tag, up to the next version heading. A missing or empty section stops publication. The workflow adds installation and removal instructions and publishes `KoboRoot.tgz` with the release.

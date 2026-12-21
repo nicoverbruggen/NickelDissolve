@@ -5,9 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug. The log file is required — the mod logs
-        its version, your firmware version, your config, and which hooks attached, which is
-        usually most of the diagnosis. A page-turn log helps a lot.
+        Include the startup messages and relevant log lines if available. If there is no log, say so below. Save a copy before uninstalling.
 
   - type: input
     id: device
@@ -40,7 +38,7 @@ body:
     id: what-happened
     attributes:
       label: What happened?
-      description: What did you expect, and what happened instead?
+      description: What did you expect, and what happened instead? For page turns, include the gesture, direction, light or dark mode and whether you paused before turning.
     validations:
       required: true
 
@@ -58,12 +56,10 @@ body:
     id: log
     attributes:
       label: Log file
-      description: >
-        Connect the Kobo over USB and attach
-        `KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log` (drag & drop it here, or paste
-        its contents). For a page-turn issue, set `nds_log:1` in
-        `KOBOeReader/.adds/nickel-dissolve/config` (or use `nds_mode:observe`), reboot,
-        reproduce, and attach the log from that boot.
+      description: |
+        For animation problems, set `nds_mode:sweep` and `nds_log:1` in `KOBOeReader/.adds/nickel-dissolve/config`. Restart and reproduce the problem soon after startup. Use `nds_mode:observe` only for comparison without animation.
+
+        Paste the relevant lines from `KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log` or explain why they are unavailable. Review them first. Verbose logs can include touch coordinates and configuration details.
       render: text
     validations:
       required: true
@@ -74,6 +70,4 @@ body:
       label: Checks
       options:
         - label: I rebooted the device after installing / changing the config.
-          required: true
-        - label: "`nds_mode` is not set to `off` in my config."
           required: true

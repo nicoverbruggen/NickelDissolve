@@ -1,9 +1,7 @@
 // MediaTek `hwtcon` e-ink driver: Clara BW, Clara Colour, Libra Colour, Elipsa 2E.
 //
-// The modern interface, and the one the animation was built and tested on. What makes it its own
-// driver rather than a variant of mxcfb: it is the only Kobo interface with a CFA colour pass (so it
-// is the only one where a colour page must be kept out of the sweep), the only one with a submission
-// wait to pace strips against the MDP merge, and it numbers its waveform modes differently.
+// Only HWTCON has a colour filter array (CFA) flag and a submission wait in this mod.
+// Its waveform IDs differ from MXCFB. See the kernel sources linked in ABOUT.md.
 
 #ifndef NDS_DRIVER_HWTCON_H
 #define NDS_DRIVER_HWTCON_H

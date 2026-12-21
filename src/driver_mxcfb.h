@@ -1,11 +1,7 @@
 // NXP i.MX `mxcfb` e-ink driver: everything from the 2011 Touch to the Clara 2E.
 //
-// Three generations of one interface, told apart by the ioctl number, which encodes the size of its
-// own argument struct: 72 bytes on the current one (Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra
-// H2O), 68 on the i.MX6SL and the older i.MX50 boards, 64 on the i.MX50 Aura and Aura H2O. What makes
-// this its own driver rather than a variant of hwtcon: no CFA colour pass at all (these are mono
-// panels), no submission wait to pace strips (so it needs an explicit delay), a flash is recognised by
-// update_mode rather than by waveform, and the waveform ids mean different things.
+// These request numbers encode 72, 68 or 64 bytes. Only the 72-byte interface can
+// animate in a release build. See ABOUT.md for legacy kernel layout exceptions.
 
 #ifndef NDS_DRIVER_MXCFB_H
 #define NDS_DRIVER_MXCFB_H
@@ -16,8 +12,7 @@
 extern "C" {
 #endif
 
-// i.MX waveform ids (koreader's mxcfb-kobo.h numbering). Note these collide with the hwtcon names:
-// id 8 is DU4 here but GCK16 there, which is why the two drivers keep separate tables.
+// Libra 2 waveform IDs. REAGL and REAGLD are the log names for GLR16 and GLD16.
 #define MX_WF_DU      1u
 #define MX_WF_GL16    5u
 #define MX_WF_REAGL   6u

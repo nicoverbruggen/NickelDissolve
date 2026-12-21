@@ -4,17 +4,14 @@
 
 ## Tested on
 
-<!-- Device + firmware you actually ran this on. "Builds but untested on hardware" is fine to
-     say — just say it. -->
+<!-- State which checks ran on a reader or in a virtual environment. For a build-only check, say so. -->
 
 - Device:
 - Firmware:
 
 ## Log
 
-<!-- Paste the relevant excerpt from KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log for
-     the affected flow (the startup block plus the lines around your change). Set nds_log:1 or
-     nds_mode:observe to capture the page-turn traces. -->
+<!-- Paste the startup block and relevant lines from KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log if available. Review them for private information first. For animation traces use nds_mode:sweep and nds_log:1, then restart. Use nds_mode:observe for comparison without animation. -->
 
 ```text
 

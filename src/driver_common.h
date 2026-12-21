@@ -22,9 +22,8 @@ enum { OFF_TOP = 0, OFF_LEFT = 4, OFF_WIDTH = 8, OFF_HEIGHT = 12,
        OFF_WAVEFORM = 16, OFF_UPDMODE = 20, OFF_MARKER = 24 };
 enum { UPD_PARTIAL = 0, UPD_FULL = 1 };
 
-#define WF_GC16 2u          // full black-flash mode; id 2 on BOTH interfaces
-#define NDS_PREWARM_PX 2    // width of the cold-wake lead-in sliver (a hairline; the driver validates
-                            // region bounds only, no minimum width)
+#define WF_GC16 2u          // incoming ID 2 passes through on HWTCON and MXCFB
+#define NDS_PREWARM_PX 2    // requested width of the optional leading strip
 
 // What the core needs to know about whichever interface a device turned out to have.
 struct nds_platform {
@@ -36,7 +35,7 @@ struct nds_platform {
     uint32_t      flags_off;   // byte offset of the `flags` field
     uint32_t      cfa_skip;    // CFA-skip flag bit (0 = interface has no CFA pass)
     uint32_t      cfa_field;   // mask of the CFA colour-mode field inside `flags` (0 = no CFA)
-    bool          flash_full;  // true = a flash is update_mode==FULL; false = a flash is the GC16 waveform
+    bool          flash_full;  // also pass through every full-mode request
     uint32_t      def_delay_us;// default inter-strip delay when nds_delay_us is unset
     uint32_t      dith_off;    // byte offset of dither_mode (0 = the struct has no such field)
     uint32_t      def_strip_wf;// band waveform when unset; 0 = reuse the turn's own
@@ -49,7 +48,7 @@ struct nds_sweep_env {
     int       bands;
     int       delay_us;
     bool      rtl;                // already flipped for a backward turn
-    bool      wait_complete;      // wait for each strip to settle rather than merely be queued
+    bool      wait_complete;      // request completion after each accepted strip
     bool      cfa_skip;           // honoured by hwtcon only
     uint32_t  strip_wf;           // 0 = keep the turn's own waveform
     int       prewarm_ms;         // cold-wake lead-in threshold; 0 = disabled

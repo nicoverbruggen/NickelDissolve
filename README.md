@@ -1,74 +1,68 @@
 # NickelDissolve
 
+NickelDissolve adds a Kindle-style page-turn animation to Kobo's built-in reader. The new page appears in a series of vertical bands. See the [short demo on a Clara BW](https://www.youtube.com/shorts/viUPrkyF2Yg).
+
 > [!IMPORTANT]
-> Due to hardware restrictions, this mod is officially supported on the Kobo **Libra Colour**, **Clara Colour** and **Clara BW**. Many other Kobos can run it best-effort, and older ones not at all. See [Which devices work?](#which-devices-work) for where yours falls. The mod is reversible and shouldn't brick your device (see [Is it safe?](#is-it-safe)), but there are no guarantees. Always make a backup first.
-
-This mod gives your Kobo a **Kindle-style page-turn animation**: instead of the whole page changing at once, the new page sweeps in from the side as a smooth band-wipe.
-
-See it in action on a Kobo Clara BW: **[short demo video](https://www.youtube.com/shorts/viUPrkyF2Yg)**.
+> This mod is for **Kobo firmware 4.x**. Official support covers the **Clara BW, Clara Colour and Libra Colour**. Check [device support](#which-devices-work) before installing. Back up your Kobo first.
 
 ## What it does
 
-If you've seen a recent Kindle turn a page, you know the effect: the new page glides across the screen instead of appearing in one flat blink. Kobo devices use the same E Ink screen technology, so NickelDissolve recreates that animation on your Kobo.
+Swipes, taps and page-turn buttons can all trigger the animation. By default, the next page sweeps from right to left and the previous page sweeps the other way. The direction follows Kobo's next or previous page command, even if you change the tap zones. You can turn the animation off for individual gestures.
 
-Out of the box:
-
-- **Every way of turning a page animates:** swipes, taps, and the physical page-turn buttons. Forward and backward turns sweep opposite ways, matching the direction the page is actually turning (whichever tap zones or buttons you use).
-- Each gesture can be turned off individually if you prefer, say, instant taps with animated swipes.
-- Everything else (menus, the home screen, images) is completely untouched.
-
-It's a stepped sweep rather than a perfectly fluid one (that's a limit of how E Ink screens accept updates), but with the default settings it looks pretty good!
+Some turns still use Kobo's normal refresh. For example, on the supported models, a scheduled flash can replace the sweep. On colour readers, the mod uses the refresh type Kobo requests to decide whether to animate an area. Kobo can update text and pictures separately, so part of a page with colour content can still animate. In Dark Mode even the whole page can animate.
 
 ## Which devices work?
 
-| Device | Works? |
-|---|---|
-| Kobo Libra Colour | ✅ Officially supported, tested |
-| Kobo Clara Colour | ✅ Officially supported (same hardware family as the Libra Colour) |
-| Kobo Clara BW | ✅ Officially supported, tested |
-| Kobo Elipsa 2E | ⚠️ Should work well (same hardware as the supported devices), but nobody has tested it |
-| Kobo Elipsa | ⚠️ Works, tested, but not officially supported |
-| Kobo Sage | ⚠️ Should work (same hardware as the Elipsa), untested |
-| Kobo Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2, Aura H2O Edition 2 v2 | ⚠️ Not officially supported; may work if you install it, and how well depends on your device's hardware revision |
-| Kobo Glo HD, Touch 2.0, Aura ONE, Aura, Aura H2O, Aura Edition 2 v1, Aura H2O Edition 2 v1 | ❌ Not supported. The mod stays inactive. It can record what your device does, which helps add support later, if you turn logging on |
-| Kobo Touch, Glo, Mini, Aura HD | ❌ Not supported. These screens lack the flashless refresh mode the animation needs |
-| Anything else | Nothing happens: the mod stays inactive, no animation and no risk |
+NickelDissolve targets Kobo's 4.x firmware with Qt 5. The minimum compatible 4.x version has not been established. Firmware and hardware revisions can affect the animation.
 
-On colour devices (Kaleido screens), pages with **colour content** are detected automatically and refresh normally instead of animating, so colours are never distorted. Regular black-and-white pages animate as usual.
+| Support in release builds | Kobo models |
+|---|---|
+| Official | Clara BW, Clara Colour, Libra Colour |
+| Best effort | Elipsa 2E, Elipsa, Sage, Libra 2, Clara 2E, Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2, Aura H2O Edition 2 v2 |
+| No animation on the older display interfaces | Glo HD, Touch 2.0, Aura ONE, Aura Edition 2 v1, Aura H2O Edition 2 v1, Aura, Aura H2O, Touch, Glo, Mini, Aura HD |
+
+The mod checks how Kobo updates the screen. If it does not recognise the display interface, it skips the animation. The Reading settings can show a warning or **Unsupported**. The Elipsa 2E can show a plain switch because it shares the display interface of the officially supported models.
 
 ## Install
 
-1. Download `KoboRoot.tgz` and copy it into the hidden `.kobo` folder on your Kobo.
-2. Safely eject; the device reboots and installs the mod.
-3. That's it. Swipe to turn a page and it wipes in. No setup needed.
+1. Download `KoboRoot.tgz` from the [release page](https://github.com/nicoverbruggen/NickelDissolve/releases). Keep the file compressed.
+2. Connect your Kobo over USB. Copy the file into the hidden `.kobo` folder on the reader.
+3. Safely eject the Kobo and let it finish updating and restarting.
+4. Open a book and turn a few pages of text. Animation is on by default. An upgrade keeps your existing settings.
 
-## Removing or turning it off
+## Settings
 
-- **Turn off or on from Settings (easiest):** on your Kobo, open **Settings**, go to **Reading**, and under **Page Appearance** you'll find a **Page turn animations:** switch, right alongside the built-in options like Dark Mode. Uncheck it to turn the animation off, check it to turn it back on. The change takes effect on the very next page turn and is remembered after a reboot, so there's no file to edit. (On the rare device where this switch can't be added, use the config-file method below instead.)
-- **Remove completely:** delete the file `KOBOeReader/.adds/nickel-dissolve/uninstall` and reboot. The mod removes itself. Page turns will be back to normal.
-- **Turn off but keep installed (config file):** create a text file named `config` in `KOBOeReader/.adds/nickel-dissolve/` containing the line `nds_mode:off`, then reboot.
+Open **Settings → Reading → Page Appearance** and look for **Page turn animations**. In normal use the switch takes effect on the next turn and saves the setting for future restarts. If the switch is missing, use the configuration file.
+
+Connect over USB and open `KOBOeReader/.adds/nickel-dissolve/`. The `doc` file lists the settings. Edit the plain-text file `config` or create it without a file extension. Use one setting per line. Replace an existing line for the same key because the first value wins.
+
+For example, to keep swipe and button animations but skip taps, add this line.
+
+```text
+nds_animate_on_tap:0
+```
+
+Set `nds_mode:off` to disable the animation or `nds_mode:sweep` to enable it. Delete only `config` to restore all defaults. After any manual edit, safely eject the Kobo and restart it.
 
 ## Reporting a problem
 
-If something doesn't look right, the mod keeps a small log file that makes it much easier to help you. Connect your Kobo to a computer over USB and look for:
+If a page looks wrong, turn off the animation and try the same turn again. If the problem only happens after a pause, note roughly how long you waited. Include the model, firmware, gesture, direction and whether Dark Mode was on in your [report](https://github.com/nicoverbruggen/NickelDissolve/issues).
 
-```
-KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log
-```
+For an animation problem, set `nds_mode:sweep` and `nds_log:1` in `config`, restart and reproduce it soon after startup. The mod limits some traces. For a comparison with animation disabled, remove any `nds_debug_*` overrides, set `nds_mode:observe` and restart. In this mode the switch can still look checked.
 
-Attach that file when you report an issue. It records which version of the mod you're running and your Kobo's firmware, and it normally stays short. If you're asked for more detail, open the `config` file in the same folder, add the line `nds_log:1`, reboot, and try again. That captures a full page-turn trace in the log.
+Save the relevant part of `KOBOeReader/.adds/nickel-dissolve/nickel-dissolve.log`, including the latest startup messages. Review it before sharing. Verbose logs can include touch coordinates and configuration details. If the file is missing, mention that in the report. Restore your previous settings and restart when you finish.
 
 ## Is it safe?
 
-- Only the page-turn refresh is ever touched; everything else on screen works exactly as before.
-- The mod can't get stuck holding your screen: if anything about the animation fails, the normal page refresh is shown instead.
-- If a page ever looks garbled, the next refresh fixes it. Nothing is permanent.
-- On unknown devices or after a firmware change it doesn't recognise, the mod simply goes inactive rather than guessing.
-- It removes itself cleanly (see above), leaving your Kobo exactly as it was.
+The mod runs inside Kobo's software. A failed display update can leave part of the old page visible, and a firmware change can cause a crash. If the reader restarts during startup, the mod's startup protection may prevent it from loading again. If problems continue and you can connect over USB, remove the mod.
+
+## Remove
+
+Save any settings or logs you want to keep. Delete `KOBOeReader/.adds/nickel-dissolve/uninstall`, safely eject and restart. When the plugin next loads, it removes itself, its configuration and its logs.
 
 ## Technical details
 
-Curious how it works, what every configuration value (including the `nds_debug_*` settings) does, or why each device gets different defaults? See **[ABOUT.md](ABOUT.md)**, the technical companion to this README. To build it yourself or contribute, see **[CONTRIBUTING.md](CONTRIBUTING.md)**.
+See [ABOUT.md](ABOUT.md) for the display drivers, defaults and advanced settings. See [CONTRIBUTING.md](CONTRIBUTING.md) to build the mod or contribute.
 
 ## Credits
 

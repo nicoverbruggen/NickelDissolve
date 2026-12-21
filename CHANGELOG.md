@@ -4,27 +4,24 @@ All notable, user-visible changes to NickelDissolve. Release notes are generated
 
 ## v0.8
 
-Many more Kobos can run the animation. Nothing about the animation itself changed on the devices that already had it.
-
 ### Added
 
-- **The Kobo Elipsa and Sage are supported again.** Support for these was removed in v0.4 because the animation did not work reliably on them. They drive their screen through a completely different interface from every other Kobo, and the mod now handles that interface properly rather than approximating it: the bands use the screen's flashless refresh mode, and each one is allowed to finish before the next is sent, which is what previously went wrong. Confirmed on an Elipsa; the Sage uses the same hardware and should behave the same, but hasn't been tested.
-- **The Clara HD, Forma, Nia, Libra H2O and both Edition 2 v2 models are listed as supported.** These already worked, because they use the same screen interface as the Libra 2, but the documentation never said so. Nothing changed on them; they're simply no longer a secret.
-- **Older Kobos can now produce a useful log.** The Glo HD, Touch 2.0, Aura ONE, the Edition 2 v1 models, the Aura and the Aura H2O use an older version of the screen interface. The mod now recognises it and can record what the device does, which is what a report from one of those needs in order to add support later. Turn it on with `nds_log:1`. It still doesn't animate them.
-- **The Touch, Glo, Mini and Aura HD are expected never to animate.** Their screens lack the particular flashless refresh mode the animation depends on, so they look to be out of scope rather than merely untested. They still log, which is how that expectation gets checked.
+- The Kobo Elipsa and Sage have best-effort animation support again. The mod uses Allwinner's regional display updates and waits for each band before sending the next.
+- Verbose logs can identify older i.MX display interfaces on devices such as the Glo HD, Touch 2.0, Aura ONE and first revisions of the Edition 2 models. Release builds leave animation off on these interfaces.
 
 ### Changed
 
+- The device guide now lists the Clara HD, Forma, Nia, Libra H2O, Aura Edition 2 v2 and Aura H2O Edition 2 v2 as best effort. They use the display interface already handled for the Libra 2 and Clara 2E.
+- The automatic band count now uses estimated physical width when screen density is available. The automatic limit is 12 bands. You can still set `nds_strips` from 2 to 32.
+- The Reading settings row uses the detected display interface to choose between a plain switch, a switch with a warning and an Unsupported label.
 - On MediaTek and i.MX devices, the log now records failed strip submissions even when verbose logging is off.
-- On MediaTek devices, verbose logs now show how long NickelDissolve and Nickel wait for the display driver and whether each wait succeeded.
-- **The number of bands now follows the physical size of the screen rather than its pixel count.** Two screens with the same number of pixels can be very different sizes, and the old rule couldn't tell them apart. The number of bands is still capped at 12, which is where the old rule topped out, so no device gets more bands than was previously possible. Almost every device keeps exactly the number of bands it had; the one exception is the **Aura H2O Edition 2 v2**, which goes from 10 to 12 because its screen is physically wider than its pixel count suggests.
-- The Reading settings entry now reflects what the mod actually drives on your device rather than which model it is, so a newly supported device no longer reports itself as unsupported.
+- On MediaTek devices, verbose logs now show how long the mod waits for the final band and how long Kobo waits for the driver. Each entry includes the wait result.
 
 ### Fixed
 
+- On the Elipsa and Sage, animation no longer requires verbose logging. The mod now changes a copy of the display request for each band.
 - MediaTek waveform labels now identify 6 as `A2`, 8 as `GCK16` and 9 as `GLKW16`. The animation uses the same waveform numbers as before.
-- On the Kobo Elipsa and Sage, page turns no longer require verbose logging to animate. The mod now copies the update once and changes only its own copy for each band.
-- With logging turned on, a device the mod doesn't drive used to record nothing beyond the startup block, which was indistinguishable from the mod not seeing anything. It now records what it saw.
+- Verbose logs now record unfamiliar display requests to help diagnose devices that show no animation.
 
 ## v0.7
 

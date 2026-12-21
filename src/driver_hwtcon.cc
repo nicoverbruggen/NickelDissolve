@@ -8,10 +8,8 @@
 #include "driver_hwtcon.h"
 #include "util.h"
 
-// HWTCON flags@28, HWTCON_FLAG_CFA_SKIP = 0x8000, CFA colour-mode field = HWTCON_FLAG_CFA_FLDS_MASK
-// 0x7f00 (G1=0x100, AIE_S4=0x200, ..., NTX=0xa00, NTX_SF=0xb00; 0 = no colour processing).
-// Reading turn = FULL + GLR16; flash = FULL + GC16, so a flash is told by its waveform.
-// Paced by WAIT_FOR_UPDATE_SUBMISSION between strips, so the default delay is 0.
+// The flags at byte 28 include CFA_SKIP (0x8000) and a separate CFA mode field (0x7f00).
+// The mod waits for submission by default, with no extra delay between strips.
 static const struct nds_platform NDS_HWTCON = {
     "hwtcon", 0x4024462EUL, 0x40044637UL, 0xC008462FUL, 36, 28, 0x8000UL, 0x7f00UL, false, 0, 32, 0, true
 };
@@ -20,12 +18,8 @@ const struct nds_platform *nds_hwtcon_match(unsigned long request) {
     return request == NDS_HWTCON.send ? &NDS_HWTCON : nullptr;
 }
 
-// THE colour guard, validated against libkobo's KoboScreenMTK::handleAutoWfm: it calls fbIsGray(rect)
-// and picks a COLOUR waveform (GCC16=10 / GLRC16=11 / GCK16=8 / GLKW16=9) for non-grey content and a
-// greyscale one (GLR16=4, GL16=3) for text. So a colour page never reaches us as GL16/GLR16, and
-// gating on the waveform skips colour pages, GC16 flashes, AUTO(257) and A2/DU menu updates in one
-// test. Because those are also the waveforms the home screen and menus use, it doubles as the
-// reader-context guard. Dark mode emits its turn as GLKW16 ("REAGL DARK"), so that sweeps too.
+// Select likely reading updates. Nickel can send separate text and colour regions,
+// and a dark GLKW16 request need not have passed a greyscale test.
 bool nds_hwtcon_wf_sweepable(uint32_t wf) {
     if (nds_global_config_bool("nds_debug_sweep_any_waveform", false)) return wf != WF_GC16;
     return wf == WF_GL16 || wf == WF_GLR16 || wf == WF_GLKW16;
@@ -59,7 +53,7 @@ int nds_hwtcon_trace_wait(int (*real_ioctl)(int, unsigned long, void *), int fd,
     return rc;
 }
 
-// Replace one full-screen update with N swept partial strips.
+// Divide the original rectangle into partial updates.
 void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *orig,
                       const struct nds_sweep_env *env) {
     if (!plat || !orig || !env || !env->real_ioctl) return;
@@ -73,14 +67,10 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
     uint8_t v[64];
     if (plat->size > sizeof(v) || sw == 0) { env->real_ioctl(fd, plat->send, (void *)orig); return; }
 
-    // Kaleido seam avoidance: the per-region CFA colour pass leaves visible boundaries between
-    // strips, so the strips opt out of it. Correct because only B&W reading turns are ever swept.
+    // Ask the driver to skip per-strip colour processing to reduce visible seams.
     const uint32_t cfa_skip = env->cfa_skip ? plat->cfa_skip : 0u;
 
-    // Cold-wake lead-in: if the panel has powered down, the first update after it stalls on the
-    // power-on. Spend that stall on a thin sliver at the sweep's leading edge so the freeze is a
-    // hairline rather than a full band; the real bands then run warm. The submission wait both
-    // absorbs the power-on and stops the driver merging the sliver into band 0.
+    // Optional experiment after idle. The submission wait need not cover panel power-up.
     if (env->prewarm_ms > 0 && env->idle_any_us >= (uint64_t)env->prewarm_ms * 1000ull) {
         memcpy(v, orig, plat->size);
         const uint32_t lx = env->rtl ? (x0 + W - NDS_PREWARM_PX) : x0;
@@ -124,7 +114,7 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
         }
         if (mk == M) m_ok = true;
 
-        // Submission keeps the MDP from merging strips. Completion waits for the strip to settle.
+        // The driver can signal submission before it starts driving the panel.
         const unsigned long wait = env->wait_complete ? plat->wait_cmpl : plat->wait_sub;
         uint32_t md[2] = { mk, 0 };   // submission reads only the marker
         static int traced = 0;
@@ -134,7 +124,7 @@ void nds_hwtcon_sweep(int fd, const struct nds_platform *plat, const uint8_t *or
             env->real_ioctl(fd, wait, md);
         if (env->delay_us > 0 && !last) usleep((useconds_t)env->delay_us);
     }
-    // Hang-safety: marker M must reach the driver, else Nickel's WAIT_COMPLETE(M) never returns.
+    // Retry the original request once if no accepted strip carried Nickel's marker.
     if (!m_ok) env->real_ioctl(fd, plat->send, (void *)orig);
     *env->ephemeral_marker += (uint32_t)N;
 }

@@ -1,31 +1,8 @@
-// NickelDissolve: a Kobo-agnostic page-turn "band wipe".
-//
-// A Kindle page turn sweeps the new page in as a directional wipe (a native MediaTek hardware
-// "swipe" the Kobo drivers don't expose). NickelDissolve approximates it from userspace: it takes
-// the single full-screen e-ink update Nickel issues per page turn and replaces it with a SEQUENCE
-// of partial updates over vertical strips, swept across the screen, so the new page appears
-// strip-by-strip. Only the driver's public update ioctl is used, with no driver patching.
-//
-// PLATFORM-AGNOSTIC. Kobo has two e-ink update interfaces with the SAME update-struct prefix
-// (region@0, waveform_mode@16, update_mode@20, update_marker@24; hwtcon was modelled on mxcfb):
-//   * hwtcon (MTK), Clara BW/Colour, Libra Colour, Elipsa 2E: HWTCON_SEND_UPDATE 0x4024462E
-//   * mxcfb (i.MX), Libra 2 & most pre-2024: MXCFB_SEND_UPDATE 0x4048462E
-// We recognise either by its ioctl number and drive it by field offset, so no per-struct code.
-//
-// TRIGGER. Instead of gating on a specific waveform (MTK-only, and wrong for colour/CFA pages), we
-// mark a turn "pending" from ReadingView::goToNextPage/goToPrevPage, the single sink every turn
-// (tap, swipe, button) funnels into, so it also gives the true direction, and sweep the next
-// full-screen update. We REUSE that update's own waveform, so whatever the device/page uses (GLR16,
-// REAGL, a Kaleido CFA mode…) is preserved; the wipe is just that update, chopped into swept strips.
-//
-// NO HANG. Nickel does WAIT_FOR_UPDATE_COMPLETE(M) after the turn; the LAST strip reuses its marker
-// M, so that wait resolves. If the last strip fails to submit, we resubmit the original update.
-//
-// SAFETY. Default mode is "sweep" (the wipe is on out of the box), with "observe" (pure passthrough +
-// logging) and "off" (fully inert) as fallbacks. The sweep handles hwtcon, current mxcfb and sunxi.
-// Only a qualifying update that immediately follows a page turn is swept. Everything else
-// passes byte-for-byte. Worst case of a bad sweep is a garbled frame fixed by the next refresh,
-// recoverable, not a brick. The config file is optional; without one the defaults apply.
+// NickelDissolve replaces a large display update after a next or previous page command
+// with vertical strips. The pending turn, gesture and driver checks are below.
+// HWTCON and MXCFB share an update prefix. They use different waveform IDs and waits.
+// Allwinner disp2 passes a pointer to a rectangle and returns a frame ID.
+// See ABOUT.md for the firmware and kernel references.
 
 #include <cstdlib>
 #include <cstdint>
@@ -139,8 +116,8 @@ static uint64_t nds_turn_idle_any_us  = 0;   // gap before this update since the
 // (nds_mode, nds_strips, nds_delay_us, nds_direction, nds_animate_on_*) are documented in the
 // on-device doc; nds_debug_* keys are for debugging and documented in ABOUT.md only.
 //
-// nds_mode: "sweep" (DEFAULT, the wipe is on out of the box), "observe" (passthrough + log the
-// ioctl stream), or "off" (fully inert, no logging). Anything else falls back to sweep.
+// The default is sweep. Observe disables animation and enables tracing. Off disables
+// animation and starts without tracing. Startup and settings can still write to the log.
 static bool nds_mode_is(const char *m) { const char *v = nds_global_config_get("nds_mode"); return v && !strcasecmp(v, m); }
 // Runtime enable flag driven by the Reading-settings toggle (settingsui.cc): -1 = follow the
 // config's nds_mode, 0 = the toggle forced it off, 1 = forced on. Lets the toggle take effect on
@@ -149,16 +126,8 @@ extern "C" { volatile int nds_runtime_animate = -1; }
 static bool nds_off()         { if (nds_runtime_animate == 0) return true; if (nds_runtime_animate == 1) return false; return nds_mode_is("off"); }
 // Current effective on/off, for the toggle's initial state (settingsui.cc).
 extern "C" int nds_animations_enabled(void) { return !nds_off(); }
-// The device's support tier, for the settings UI. Detected from the e-ink driver seen at runtime
-// (nds_active is set the first time a page renders through the hwtcon/mxcfb update ioctl, long before
-// the Reading-settings panel can open):
-//   2 = supported: the modern MTK/hwtcon family (Clara BW/Colour, Libra Colour); a plain toggle.
-//   1 = may work: i.MX (mxcfb, Libra 2 / Clara 2E). The animation is best-effort and can look broken on
-//                 some board revisions, so the toggle carries a "may not work, turn it off" note.
-//   0 = not supported: a legacy i.MX interface the mod only decodes for logging, or an unrecognised
-//                 or not-yet-detected platform. AllWinner reports tier 1, not 0.
-// Keyed on the platform's own capability rather than its name, so adding a row to NDS_PLATFORMS gets
-// the right tier without touching this.
+// Reading settings reflects the detected interface. HWTCON gets a plain switch,
+// current MXCFB and Allwinner get a warning, and unsupported interfaces get no switch.
 extern "C" int nds_device_support(void) {
     // sunxi is driven by driver_sunxi.cc rather than the platform table, so it reports the same
     // best-effort tier an unofficial i.MX device does. The sweep is confirmed working on an Elipsa,
@@ -168,11 +137,7 @@ extern "C" int nds_device_support(void) {
     return nds_active->cfa_field ? 2 : 1;   // cfa_field is non-zero only on hwtcon
 }
 static bool nds_sweep_mode()  { return !nds_off() && !nds_mode_is("observe"); }
-// Whether verbose per-ioctl / per-turn tracing should be on for this boot. Tied to the MODE so a
-// supported device running the animation (sweep) stays quiet: "observe" exists to log the ioctl
-// stream, "off" logs nothing, and "sweep" traces only when the user opts in with nds_log:1 (or
-// the config had a problem, which force-enables it so mistakes self-diagnose). Computed once and
-// published to nds_verbose_enabled by nds_init.
+// Compute tracing once at startup. The Reading switch changes only the animation flag.
 static bool nds_verbose_compute() {
     if (nds_off()) return false;
     if (nds_mode_is("observe")) return true;
@@ -287,17 +252,9 @@ static uint32_t nds_default_strip_wf(const struct nds_platform *plat, uint32_t t
     return plat->def_strip_wf;  // 0 keeps the input waveform
 }
 static int  nds_strips()      { const char *v = nds_global_config_get("nds_strips"); int n = (v && *v) ? atoi(v) : nds_default_strips(); if (n < 2) n = 2; if (n > 32) n = 32; return n; }
-// Cold-controller mitigation (default off): when the EPD has been idle long enough to power down,
-// the next swept turn stutters on band 0 while the panel re-powers. If the idle since the last
-// e-ink update exceeds this many ms, pass Nickel's own full refresh through for that one turn
-// (clean, no stutter) instead of animating it. 0 = disabled (always sweep). Superseded by the
-// prewarm sliver (nds_prewarm_ms) when that is set.
+// Optional idle experiments. A gap between updates does not prove that the panel powered down.
 static int  nds_cold_skip_ms() { const char *v = nds_global_config_get("nds_cold_skip_ms"); int n = (v && *v) ? atoi(v) : 0; if (n < 0) n = 0; return n; }
-// Cold-controller pre-warm (default off): the better cold handler. When the panel has been idle this
-// many ms it has powered down, so the first update pays a ~40ms wake. Instead of skipping the
-// animation (nds_cold_skip_ms), prepend a thin leading-edge sliver to the sweep: the sliver eats the
-// wake on a hairline, then the real bands run warm and the wipe is smooth (just a touch late). When
-// set, this supersedes nds_cold_skip_ms. 0 = disabled.
+// A positive value enables the leading strip and takes priority over nds_cold_skip_ms.
 static int  nds_prewarm_ms()   { const char *v = nds_global_config_get("nds_prewarm_ms"); int n = (v && *v) ? atoi(v) : 0; if (n < 0) n = 0; return n; }
 static bool nds_rtl()         { const char *d = nds_global_config_get("nds_direction"); return !(d && !strcasecmp(d, "ltr")); }
 static bool nds_wait_complete(){ const char *w = nds_global_config_get("nds_debug_wait"); return w && !strcasecmp(w, "complete"); }
@@ -313,9 +270,7 @@ static int  nds_delay_us(int def) { const char *v = nds_global_config_get("nds_d
 static bool nds_animate_swipe()  { return nds_global_config_bool("nds_animate_on_swipe", true); }
 static bool nds_animate_tap()    { return nds_global_config_bool("nds_animate_on_tap", true); }
 static bool nds_animate_button() { return nds_global_config_bool("nds_animate_on_button", true); }
-// Set HWTCON_FLAG_CFA_SKIP on the strips (Kaleido): skips the per-region CFA colour pass whose
-// region boundaries produce the seams. Correct for B&W content (no colour to convert), and we
-// only ever sweep B&W reading turns (see nds_wf_sweepable), so this is exactly right.
+// HWTCON only. The waveform filter cannot guarantee the region contains no colour.
 static bool nds_cfa_skip()    { return nds_global_config_bool("nds_debug_cfa_skip", true); }
 // Force the WHOLE device to greyscale: OR HWTCON_FLAG_CFA_SKIP into every hwtcon update (menus,
 // home, covers, reading), so the panel's colour pass is skipped everywhere. A debugging /
@@ -341,10 +296,7 @@ static bool nds_gesture_animate() {
 }
 
 // ---- interface discovery ----------------------------------------------------------------
-// The rest of the tracing only looks at requests whose magic is 'F', which is every interface the mod
-// models. That filter hides the one platform it does not: the AllWinner sunxi devices (Sage, Elipsa)
-// drive the panel through /dev/disp with DISP_EINK_* commands, which are plain command numbers with no
-// 'F' magic, so on those devices the mod currently sees nothing at all.
+// Allwinner disp2 commands have no 'F' magic. Probe them before the HWTCON/MXCFB filter.
 //
 // This logs the FIRST sighting of each distinct request number with no magic filter, which is enough to
 // learn what a device actually calls without knowing anything about it in advance. The list is small and
@@ -441,24 +393,17 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
 
         const uint8_t *u = (const uint8_t *)argp;
         uint32_t w = nds_rd32(u, OFF_WIDTH), h = nds_rd32(u, OFF_HEIGHT);
-        // Process a full-screen render when a real next/prev turn just armed it (goToNextPage/
-        // goToPrevPage hook), or when a book is open (so book-open / chapter-jump flashes can be
-        // tracked for the settle below). Menus, home and library are neither, so they never enter.
+        // A large rectangle can be part of a page. Also track unarmed refreshes in the reader.
         if ((nds_turn_pending || nds_reader_is_open()) && w >= 512 && h >= 512) {
             bool armed = nds_turn_pending != 0;             // a genuine next/prev turn; nds_turn_dir is set
             nds_turn_pending = 0;                           // consume the trigger (one per turn)
-            // A flash is a GC16 update (hwtcon) or, on i.MX where the reading turn is PARTIAL, any
-            // update_mode==FULL refresh (the AUTO/GC16 chapter/ghost-clear). In the reader's dark mode
-            // the hwtcon flash is GCK16 (the GC16 counterpart), so count it too, keeping it out of the
-            // sweep and the settle tracking. Gated to hwtcon (cfa_field != 0) because id 8 is DU4 on
-            // i.MX, not a flash.
+            // Classify incoming requests only. ID 8 is GCK16 on HWTCON and DU4 on Libra 2.
+            // A full-mode MXCFB request also passes through regardless of its waveform.
             uint32_t wf = nds_rd32(u, OFF_WAVEFORM), md = nds_rd32(u, OFF_UPDMODE);
             bool is_flash = (wf == WF_GC16) || (plat->cfa_field && wf == WF_GCK16)
                          || (plat->flash_full && md == UPD_FULL);
-            // Book-open / chapter-jump settle (see nds_flash_seq): an unarmed full-screen flash
-            // records the gesture that caused it; the next full-screen content render from that SAME
-            // gesture is the open/jump settle and must not animate. A real turn is armed, so a turn's
-            // own GC16 flash never records a settle and never suppresses the next turn.
+            // Skip the first large non-flash request from the same gesture if it follows
+            // an unarmed flash within the settle window.
             long gseq = nds_gesture_seq();
             bool settle = false;
             if (is_flash) {
@@ -471,23 +416,16 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
             // menu / open / jump / settle and passes through untouched.
             bool want_anim = armed && nds_gesture_animate();
 
-            // Kobo forces a full GC16 flash on the first turn after a book open / chapter jump / wake.
-            // We let that flash happen (it's below via the is_flash passthrough) rather than converting
-            // it to a sweep: on a freshly-woken, deeply-cold panel that converted sweep stalls band 0
-            // badly, and the flash is what Kobo intends there anyway.
             if (settle) {
                 static int nset = 0;
                 if (nds_verbose_enabled && nset < 40) { nset++;
-                    NDS_LOG("SETTLE [%s] %ux%u wf=%u(%s) -> render right after a full-screen flash (book open / chapter / ghost-clear), not animated",
+                    NDS_LOG("SETTLE [%s] %ux%u wf=%u(%s) -> large update after an unarmed flash, not animated",
                             plat->name, w, h, wf, nds_wf_name(wf, plat));
                 }
             } else if (want_anim && !is_flash && nds_wf_sweepable(plat, wf)) {
                 int cold_ms = nds_cold_skip_ms();
                 if (nds_prewarm_ms() == 0 && cold_ms > 0 && nds_turn_idle_any_us >= (uint64_t)cold_ms * 1000ull) {
-                    // Cold controller (idle past the EPD power-down): a swept turn would stutter on
-                    // band 0 while the panel re-powers. Let Nickel's own full refresh through for this
-                    // one turn (clean, no stutter) and skip the animation. Falls through to the
-                    // real_ioctl passthrough at the end of the function.
+                    // Pass through the original update after the configured idle interval.
                     static int cs = 0;
                     if (nds_verbose_enabled && cs < 40) { cs++;
                         NDS_LOG("COLD-SKIP [%s] %ux%u idle_any=%lums >= %dms -> plain refresh, not animated",
@@ -529,15 +467,10 @@ int _nds_ioctl(int fd, unsigned long request, void *argp) {
                         nds_last_send_us = nds_now_us();   // strips bypassed this hook; re-anchor idle
                         nds_note_band_time(env.bands, took);
                     }
-                    return 0;   // suppress the original; Nickel's WAIT_COMPLETE(M) resolves via the last strip
+                    return 0;   // the sweep handles any retry of the original request
                 }
             } else {
-                // Passed through: a real turn whose gesture is disabled or isn't a B&W reading turn,
-                // or an unarmed menu/open render. The log spells out why an armed turn didn't animate:
-                // want_anim=0 means the gesture toggle is off (or the filter mis-classified); is_flash=1
-                // is a GC16/GCK16 or full refresh; sweepable=0 means the waveform isn't a reading turn
-                // (a colour page, or a mode we don't sweep). flags shows the CFA colour-mode field
-                // (0 on a greyscale page), so a mis-detected colour turn is visible too.
+                // Trace the decision and original flags. CFA mode alone cannot identify colour content.
                 if (nds_verbose_enabled && armed) {
                     static int n = 0;
                     if (n < 40) { n++;
